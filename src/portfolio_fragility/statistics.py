@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date
 from typing import Any
@@ -12,6 +12,7 @@ from .models import (
     AssetSeries,
     CoverageMetadata,
     FxSeries,
+    Observation,
     ProxyConsent,
     QualityFlag,
     ReasonCode,
@@ -31,34 +32,268 @@ ZERO_VOLATILITY_THRESHOLD = 1e-15
 
 
 @dataclass(frozen=True, slots=True)
+class _CanonicalObservation:
+    date: date
+    value: float
+
+
+@dataclass(frozen=True, slots=True)
+class _CanonicalCoverage:
+    source: str
+    provenance: str
+    inception_date: date | None
+    as_of: date | None
+
+
+@dataclass(frozen=True, slots=True)
+class _CanonicalSeries:
+    asset_id: str
+    currency: str
+    return_basis: ReturnBasis
+    observations: tuple[_CanonicalObservation, ...]
+    coverage: _CanonicalCoverage
+
+
+@dataclass(frozen=True, slots=True)
+class _CanonicalFxSeries:
+    reporting_currency: str
+    local_currency: str
+    observations: tuple[_CanonicalObservation, ...]
+    provenance: str
+
+
+@dataclass(frozen=True, slots=True)
+class _CanonicalProxyConsent:
+    asset_id: str
+    episode_id: str
+    proxy_asset_id: str
+    proxy_name: str
+    source: str
+    mapping_rationale: str
+    affected_dates: tuple[date, date]
+    visible_limitation: str
+    session_only: bool
+    provenance: str
+    return_basis: ReturnBasis
+
+
+@dataclass(frozen=True, slots=True)
 class _SeriesBinding:
     requested_asset_id: str
-    series: AssetSeries
-    proxy_consent: ProxyConsent | None = None
+    series: _CanonicalSeries
+    proxy_consent: _CanonicalProxyConsent | None = None
 
 
-def _valid_proxy_consent_shape(consent: object) -> bool:
-    if not isinstance(consent, ProxyConsent):
-        return False
+def _canonicalize_observations(
+    observations: object, asset_id: str
+) -> tuple[tuple[_CanonicalObservation, ...] | None, dict[str, Any] | None]:
+    if type(observations) is not tuple:
+        return None, unavailable(
+            ReasonCode.INVALID_INPUT,
+            f"{asset_id} observations must be an immutable tuple.",
+            affected_asset_ids=[asset_id],
+            required={"observations_type": "tuple"},
+            observed={"mutable_or_malformed_observations": True},
+        )
+    canonical: list[_CanonicalObservation] = []
+    for observation in observations:
+        if type(observation) is not Observation:
+            return None, unavailable(
+                ReasonCode.INVALID_INPUT,
+                f"{asset_id} contains a behavior-bearing or malformed observation.",
+                affected_asset_ids=[asset_id],
+                required={"observation_type": "Observation"},
+                observed={"malformed_observation": True},
+            )
+        observation_date = observation.date
+        raw_value = observation.value
+        if (
+            type(observation_date) is not date
+            or type(raw_value) not in (int, float)
+            or isinstance(raw_value, bool)
+        ):
+            return None, unavailable(
+                ReasonCode.INVALID_INPUT,
+                f"{asset_id} contains malformed observation fields.",
+                affected_asset_ids=[asset_id],
+                required={"date_type": "date", "value_type": "int or float"},
+                observed={"malformed_observation_fields": True},
+            )
+        value = float(raw_value)
+        if not math.isfinite(value) or value <= 0:
+            return None, unavailable(
+                ReasonCode.INVALID_INPUT,
+                f"{asset_id} contains a non-positive or non-finite observation.",
+                affected_asset_ids=[asset_id],
+                required={"observation_value": "finite number > 0"},
+                observed={"date": observation_date.isoformat(), "value": value},
+            )
+        canonical.append(_CanonicalObservation(observation_date, value))
+    return tuple(canonical), None
+
+
+def _canonicalize_asset_series(
+    series: object,
+) -> tuple[_CanonicalSeries | None, dict[str, Any] | None]:
+    if type(series) is not AssetSeries:
+        return None, unavailable(
+            ReasonCode.INVALID_INPUT,
+            "Series inputs must be exact AssetSeries values, not behavior-bearing subtypes.",
+            required={"series_type": "exact AssetSeries"},
+            observed={"behavior_bearing_series": True},
+        )
+    asset_id = series.asset_id
+    currency = series.currency
+    return_basis = series.return_basis
+    coverage = series.coverage
+    observations = series.observations
+    if type(coverage) is CoverageMetadata:
+        source = coverage.source
+        provenance = coverage.provenance
+        inception_date = coverage.inception_date
+        as_of = coverage.as_of
+    else:
+        source = provenance = inception_date = as_of = None
+    if (
+        type(asset_id) is not str
+        or not asset_id
+        or type(currency) is not str
+        or type(return_basis) is not ReturnBasis
+        or type(coverage) is not CoverageMetadata
+        or type(source) is not str
+        or not source.strip()
+        or type(provenance) is not str
+        or not provenance.strip()
+        or (inception_date is not None and type(inception_date) is not date)
+        or (as_of is not None and type(as_of) is not date)
+    ):
+        return None, unavailable(
+            ReasonCode.INVALID_INPUT,
+            "Series identity, currency, basis, and coverage metadata must be plain validated values.",
+            affected_asset_ids=[asset_id if type(asset_id) is str else str(asset_id)],
+            required={"series_metadata": "plain complete canonical values"},
+            observed={"malformed_series_metadata": True},
+        )
+    canonical_observations, error = _canonicalize_observations(
+        observations, asset_id
+    )
+    if error is not None:
+        return None, error
+    assert canonical_observations is not None
+    return _CanonicalSeries(
+        asset_id,
+        currency,
+        return_basis,
+        canonical_observations,
+        _CanonicalCoverage(
+            source,
+            provenance,
+            inception_date,
+            as_of,
+        ),
+    ), None
+
+
+def _canonicalize_fx_series(
+    series: object,
+) -> tuple[_CanonicalFxSeries | None, dict[str, Any] | None]:
+    if type(series) is not FxSeries:
+        return None, unavailable(
+            ReasonCode.INVALID_INPUT,
+            "FX inputs must be exact FxSeries values, not behavior-bearing subtypes.",
+            required={"fx_series_type": "exact FxSeries"},
+            observed={"behavior_bearing_fx_series": True},
+        )
+    reporting_currency = series.reporting_currency
+    local_currency = series.local_currency
+    observations = series.observations
+    provenance = series.provenance
+    if (
+        type(reporting_currency) is not str
+        or type(local_currency) is not str
+        or type(provenance) is not str
+        or not provenance.strip()
+    ):
+        return None, unavailable(
+            ReasonCode.INVALID_INPUT,
+            "FX identity and provenance must be plain complete values.",
+            required={"fx_metadata": "plain complete canonical values"},
+            observed={"malformed_fx_metadata": True},
+        )
+    canonical_observations, error = _canonicalize_observations(
+        observations,
+        f"{reporting_currency}_PER_{local_currency}",
+    )
+    if error is not None:
+        return None, error
+    assert canonical_observations is not None
+    return _CanonicalFxSeries(
+        reporting_currency,
+        local_currency,
+        canonical_observations,
+        provenance,
+    ), None
+
+
+def _canonicalize_proxy_consent(
+    consent: object,
+) -> tuple[_CanonicalProxyConsent | None, dict[str, Any] | None]:
+    if type(consent) is not ProxyConsent:
+        return None, unavailable(
+            ReasonCode.INVALID_INPUT,
+            "Proxy consent must be an exact ProxyConsent value, not a behavior-bearing subtype.",
+            required={"proxy_consent_type": "exact ProxyConsent"},
+            observed={"behavior_bearing_proxy_consent": True},
+        )
+    asset_id = consent.asset_id
+    episode_id = consent.episode_id
+    proxy_asset_id = consent.proxy_asset_id
+    proxy_name = consent.proxy_name
+    source = consent.source
+    provenance = consent.provenance
+    mapping_rationale = consent.mapping_rationale
+    affected_dates = consent.affected_dates
+    visible_limitation = consent.visible_limitation
+    session_only = consent.session_only
+    return_basis = consent.return_basis
     required_text = (
-        consent.asset_id,
-        consent.episode_id,
-        consent.proxy_asset_id,
-        consent.proxy_name,
-        consent.source,
-        consent.provenance,
-        consent.mapping_rationale,
-        consent.visible_limitation,
+        asset_id,
+        episode_id,
+        proxy_asset_id,
+        proxy_name,
+        source,
+        provenance,
+        mapping_rationale,
+        visible_limitation,
     )
-    return (
-        all(isinstance(value, str) and value.strip() for value in required_text)
-        and isinstance(consent.affected_dates, tuple)
-        and len(consent.affected_dates) == 2
-        and all(isinstance(day, date) for day in consent.affected_dates)
-        and consent.affected_dates[0] <= consent.affected_dates[1]
-        and isinstance(consent.return_basis, ReturnBasis)
-        and isinstance(consent.session_only, bool)
-    )
+    if (
+        any(type(value) is not str or not value.strip() for value in required_text)
+        or type(affected_dates) is not tuple
+        or len(affected_dates) != 2
+        or any(type(day) is not date for day in affected_dates)
+        or affected_dates[0] > affected_dates[1]
+        or type(return_basis) is not ReturnBasis
+        or type(session_only) is not bool
+    ):
+        return None, unavailable(
+            ReasonCode.INVALID_INPUT,
+            "Proxy consent must contain complete plain identity, context, and provenance values.",
+            required={"proxy_consent": "complete canonical shape"},
+            observed={"malformed_proxy_consent": True},
+        )
+    return _CanonicalProxyConsent(
+        asset_id,
+        episode_id,
+        proxy_asset_id,
+        proxy_name,
+        source,
+        mapping_rationale,
+        affected_dates,
+        visible_limitation,
+        session_only,
+        provenance,
+        return_basis,
+    ), None
 
 
 def _validate_series_binding(
@@ -67,9 +302,7 @@ def _validate_series_binding(
     episode_id: str | None = None,
     affected_dates: tuple[date, date] | None = None,
 ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
-    if not isinstance(binding, _SeriesBinding) or not isinstance(
-        binding.series, AssetSeries
-    ):
+    if type(binding) is not _SeriesBinding or type(binding.series) is not _CanonicalSeries:
         return unavailable(
             ReasonCode.INVALID_INPUT,
             "Series bindings must be created by the canonical identity boundary.",
@@ -78,33 +311,20 @@ def _validate_series_binding(
         ), None
     requested_asset_id = binding.requested_asset_id
     series = binding.series
-    if not isinstance(requested_asset_id, str) or not requested_asset_id:
+    if type(requested_asset_id) is not str or not requested_asset_id:
         return unavailable(
             ReasonCode.INVALID_INPUT,
             "Requested asset identifiers must be non-empty strings.",
             required={"requested_asset_id": "non-empty string"},
             observed={"invalid_requested_asset_id": True},
         ), None
-    if not isinstance(series.asset_id, str) or not series.asset_id:
+    if type(series.asset_id) is not str or not series.asset_id:
         return unavailable(
             ReasonCode.INVALID_INPUT,
             "Supplied series identifiers must be non-empty strings.",
             affected_asset_ids=[requested_asset_id],
             required={"series_asset_id": "non-empty string"},
             observed={"invalid_series_asset_id": True},
-        ), None
-    if not isinstance(series.coverage, CoverageMetadata) or not isinstance(
-        series.return_basis, ReturnBasis
-    ):
-        return unavailable(
-            ReasonCode.INVALID_INPUT,
-            "Supplied series must contain typed coverage and return-basis metadata.",
-            affected_asset_ids=[requested_asset_id],
-            required={
-                "coverage_type": "CoverageMetadata",
-                "return_basis_type": "ReturnBasis",
-            },
-            observed={"malformed_series_metadata": True},
         ), None
     consent = binding.proxy_consent
     if consent is None:
@@ -121,7 +341,7 @@ def _validate_series_binding(
             observed={"series_asset_id": series.asset_id, "proxy_consent": False},
         ), None
     valid_proxy = (
-        _valid_proxy_consent_shape(consent)
+        type(consent) is _CanonicalProxyConsent
         and episode_id is not None
         and affected_dates is not None
         and consent.asset_id == requested_asset_id
@@ -231,18 +451,45 @@ def align_asset_series(
     fx_series: Sequence[FxSeries] = (),
     price_only_opt_in_asset_ids: Sequence[str] = (),
 ) -> dict[str, Any]:
-    if any(not isinstance(item, AssetSeries) for item in series):
+    try:
+        supplied_series = tuple(series)
+        supplied_fx_series = tuple(fx_series)
+        opted_in_asset_ids = tuple(price_only_opt_in_asset_ids)
+    except TypeError:
         return unavailable(
             ReasonCode.INVALID_INPUT,
-            "Alignment accepts only identity-bearing AssetSeries objects.",
-            required={"series_type": "AssetSeries"},
-            observed={"malformed_series_object": True},
+            "Alignment inputs must be finite concrete collections.",
+            required={"collections": "iterable"},
+            observed={"malformed_collection": True},
         )
+    if type(reporting_currency) is not str or any(
+        type(asset_id) is not str for asset_id in opted_in_asset_ids
+    ):
+        return unavailable(
+            ReasonCode.INVALID_INPUT,
+            "Reporting currency and consented asset identifiers must be plain strings.",
+            required={"identifiers": "plain strings"},
+            observed={"behavior_bearing_identifier": True},
+        )
+    canonical_series: list[_CanonicalSeries] = []
+    for item in supplied_series:
+        canonical, error = _canonicalize_asset_series(item)
+        if error is not None:
+            return error
+        assert canonical is not None
+        canonical_series.append(canonical)
+    canonical_fx_series: list[_CanonicalFxSeries] = []
+    for item in supplied_fx_series:
+        canonical_fx, error = _canonicalize_fx_series(item)
+        if error is not None:
+            return error
+        assert canonical_fx is not None
+        canonical_fx_series.append(canonical_fx)
     return _align_series_bindings(
-        [_SeriesBinding(item.asset_id, item) for item in series],
+        [_SeriesBinding(item.asset_id, item) for item in canonical_series],
         reporting_currency,
-        fx_series=fx_series,
-        price_only_opt_in_asset_ids=price_only_opt_in_asset_ids,
+        fx_series=tuple(canonical_fx_series),
+        price_only_opt_in_asset_ids=opted_in_asset_ids,
     )
 
 
@@ -252,7 +499,7 @@ def _align_series_bindings(
     *,
     episode_id: str | None = None,
     affected_dates: tuple[date, date] | None = None,
-    fx_series: Sequence[FxSeries] = (),
+    fx_series: Sequence[_CanonicalFxSeries] = (),
     price_only_opt_in_asset_ids: Sequence[str] = (),
 ) -> dict[str, Any]:
     if not is_iso_4217(reporting_currency):
@@ -271,7 +518,7 @@ def _align_series_bindings(
         )
 
     if any(
-        not isinstance(item, _SeriesBinding) or not isinstance(item.series, AssetSeries)
+        type(item) is not _SeriesBinding or type(item.series) is not _CanonicalSeries
         for item in bindings
     ):
         return unavailable(
@@ -282,7 +529,7 @@ def _align_series_bindings(
         )
     requested_asset_ids = [item.requested_asset_id for item in bindings]
     if any(
-        not isinstance(requested_asset_id, str) or not requested_asset_id
+        type(requested_asset_id) is not str or not requested_asset_id
         for requested_asset_id in requested_asset_ids
     ):
         return unavailable(
@@ -303,7 +550,7 @@ def _align_series_bindings(
         )
     series_asset_ids = [item.series.asset_id for item in ordered]
     if any(
-        not isinstance(series_asset_id, str) or not series_asset_id
+        type(series_asset_id) is not str or not series_asset_id
         for series_asset_id in series_asset_ids
     ):
         return unavailable(
@@ -364,6 +611,14 @@ def _align_series_bindings(
             observed={"incomplete_asset_ids": incomplete_provenance_assets},
         )
 
+    if any(type(asset_id) is not str for asset_id in price_only_opt_in_asset_ids):
+        return unavailable(
+            ReasonCode.INVALID_INPUT,
+            "Price-only consent identifiers must be plain strings.",
+            affected_asset_ids=asset_ids,
+            required={"price_only_opt_in_asset_ids": "plain strings"},
+            observed={"behavior_bearing_identifier": True},
+        )
     opted_in = set(price_only_opt_in_asset_ids)
     unknown_opt_ins = sorted(opted_in - set(asset_ids))
     if unknown_opt_ins:

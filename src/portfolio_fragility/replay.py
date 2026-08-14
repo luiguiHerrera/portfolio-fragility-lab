@@ -10,18 +10,25 @@ from .drawdown import drawdown_analysis, static_share_path
 from .models import (
     AssetSeries,
     FxSeries,
+    PortfolioHolding,
     PortfolioInput,
     ProxyConsent,
     QualityFlag,
     ReasonCode,
+    ReturnBasis,
     Status,
     ordered_quality_flags,
 )
 from .statistics import (
+    _CanonicalFxSeries,
+    _CanonicalProxyConsent,
+    _CanonicalSeries,
     _SeriesBinding,
     _align_series_bindings,
+    _canonicalize_asset_series,
+    _canonicalize_fx_series,
+    _canonicalize_proxy_consent,
     _validate_series_binding,
-    _valid_proxy_consent_shape,
 )
 from .validation import enforce_finite_result, normalize_weights, unavailable
 
@@ -56,6 +63,66 @@ HISTORICAL_EPISODES: dict[str, dict[str, Any]] = {
 }
 
 
+def _canonicalize_portfolio(
+    portfolio: object,
+) -> tuple[PortfolioInput | None, dict[str, Any] | None]:
+    if type(portfolio) is not PortfolioInput:
+        return None, unavailable(
+            ReasonCode.INVALID_INPUT,
+            "Portfolio input must be an exact immutable PortfolioInput value.",
+            required={"portfolio_type": "exact PortfolioInput", "holdings_type": "tuple"},
+            observed={"behavior_bearing_portfolio": True},
+        )
+    holdings = portfolio.holdings
+    reporting_currency = portfolio.reporting_currency
+    if type(holdings) is not tuple or type(reporting_currency) is not str:
+        return None, unavailable(
+            ReasonCode.INVALID_INPUT,
+            "Portfolio holdings and reporting currency must be immutable plain values.",
+            required={"holdings_type": "tuple", "reporting_currency": "plain string"},
+            observed={"malformed_portfolio_fields": True},
+        )
+    canonical_holdings: list[PortfolioHolding] = []
+    for holding in holdings:
+        if type(holding) is not PortfolioHolding:
+            return None, unavailable(
+                ReasonCode.INVALID_INPUT,
+                "Holdings must be exact PortfolioHolding values.",
+                required={"holding_type": "exact PortfolioHolding"},
+                observed={"behavior_bearing_holding": True},
+            )
+        asset_id = holding.asset_id
+        raw_weight = holding.raw_weight
+        native_currency = holding.native_currency
+        return_basis = holding.return_basis
+        primary_scenario_bucket = holding.primary_scenario_bucket
+        if (
+            type(asset_id) is not str
+            or not asset_id
+            or type(raw_weight) not in (int, float)
+            or isinstance(raw_weight, bool)
+            or type(native_currency) is not str
+            or type(return_basis) is not ReturnBasis
+            or type(primary_scenario_bucket) is not str
+        ):
+            return None, unavailable(
+                ReasonCode.INVALID_INPUT,
+                "Holding identity, weight, currency, basis, and bucket must be plain values.",
+                required={"holding_fields": "plain canonical values"},
+                observed={"malformed_holding": True},
+            )
+        canonical_holdings.append(
+            PortfolioHolding(
+                asset_id,
+                float(raw_weight),
+                native_currency,
+                return_basis,
+                primary_scenario_bucket,
+            )
+        )
+    return PortfolioInput(tuple(canonical_holdings), reporting_currency), None
+
+
 def historical_episode_registry() -> dict[str, Any]:
     return {
         "registry_version": SCENARIO_REGISTRY_VERSION,
@@ -70,6 +137,13 @@ def historical_asset_availability(
     *,
     proxy_opt_in: bool,
 ) -> dict[str, Any]:
+    if type(episode_id) is not str:
+        return unavailable(
+            ReasonCode.INVALID_INPUT,
+            "Historical episode identity must be a plain string.",
+            required={"episode_id": "plain string"},
+            observed={"behavior_bearing_episode_id": True},
+        )
     window = HISTORICAL_EPISODES.get(episode_id)
     if window is None:
         return unavailable(
@@ -142,6 +216,13 @@ def historical_replay(
     proxy_consents: tuple[ProxyConsent, ...] = (),
     price_only_opt_in_asset_ids: tuple[str, ...] = (),
 ) -> dict[str, Any]:
+    if type(episode_id) is not str:
+        return unavailable(
+            ReasonCode.INVALID_INPUT,
+            "Historical episode identity must be a plain string.",
+            required={"episode_id": "plain string"},
+            observed={"behavior_bearing_episode_id": True},
+        )
     window = HISTORICAL_EPISODES.get(episode_id)
     if window is None:
         return unavailable(
@@ -150,27 +231,101 @@ def historical_replay(
             required={"episode_id": sorted(HISTORICAL_EPISODES)},
             observed={"episode_id": episode_id},
         )
+    canonical_portfolio, error = _canonicalize_portfolio(portfolio)
+    if error is not None:
+        return error
+    assert canonical_portfolio is not None
+    if type(series_by_asset) is not dict:
+        return unavailable(
+            ReasonCode.INVALID_INPUT,
+            "Historical series must be supplied in a plain dictionary snapshot.",
+            required={"series_by_asset_type": "dict"},
+            observed={"behavior_bearing_series_container": True},
+        )
+    canonical_series_by_asset: dict[str, _CanonicalSeries] = {}
+    for mapping_asset_id, supplied_series in tuple(series_by_asset.items()):
+        if type(mapping_asset_id) is not str or not mapping_asset_id:
+            return unavailable(
+                ReasonCode.INVALID_INPUT,
+                "Historical series mapping identifiers must be plain non-empty strings.",
+                required={"mapping_asset_id": "plain non-empty string"},
+                observed={"behavior_bearing_identifier": True},
+            )
+        canonical_series, error = _canonicalize_asset_series(supplied_series)
+        if error is not None:
+            return error
+        assert canonical_series is not None
+        if canonical_series.asset_id != mapping_asset_id:
+            return unavailable(
+                ReasonCode.INVALID_INPUT,
+                "Historical series mapping key must equal the canonical series identity.",
+                affected_asset_ids=[mapping_asset_id],
+                required={"series_asset_id": mapping_asset_id},
+                observed={
+                    "series_asset_id": canonical_series.asset_id,
+                    "proxy_series_asset_id": canonical_series.asset_id,
+                },
+            )
+        canonical_series_by_asset[mapping_asset_id] = canonical_series
+    if type(proxy_consents) not in (tuple, list):
+        return unavailable(
+            ReasonCode.INVALID_INPUT,
+            "Proxy consents must be supplied in a finite concrete collection.",
+            required={"proxy_consents_type": "tuple or list"},
+            observed={"malformed_proxy_consent_container": True},
+        )
+    canonical_proxy_consents: list[_CanonicalProxyConsent] = []
+    for supplied_consent in tuple(proxy_consents):
+        canonical_consent, error = _canonicalize_proxy_consent(supplied_consent)
+        if error is not None:
+            return error
+        assert canonical_consent is not None
+        canonical_proxy_consents.append(canonical_consent)
+    if type(fx_series) not in (tuple, list):
+        return unavailable(
+            ReasonCode.INVALID_INPUT,
+            "FX series must be supplied in a finite concrete collection.",
+            required={"fx_series_type": "tuple or list"},
+            observed={"malformed_fx_series_container": True},
+        )
+    canonical_fx_series: list[_CanonicalFxSeries] = []
+    for supplied_fx_series in tuple(fx_series):
+        canonical_fx, error = _canonicalize_fx_series(supplied_fx_series)
+        if error is not None:
+            return error
+        assert canonical_fx is not None
+        canonical_fx_series.append(canonical_fx)
+    if type(price_only_opt_in_asset_ids) not in (tuple, list):
+        return unavailable(
+            ReasonCode.INVALID_INPUT,
+            "Price-only consent identifiers must be a concrete collection of plain strings.",
+            required={"price_only_opt_in_asset_ids": "tuple or list of strings"},
+            observed={"malformed_price_only_consent": True},
+        )
+    canonical_price_only_opt_ins = tuple(price_only_opt_in_asset_ids)
+    if any(type(asset_id) is not str for asset_id in canonical_price_only_opt_ins):
+        return unavailable(
+            ReasonCode.INVALID_INPUT,
+            "Price-only consent identifiers must be plain strings.",
+            required={"price_only_opt_in_asset_ids": "plain strings"},
+            observed={"malformed_price_only_consent": True},
+        )
     requested_start = date.fromisoformat(window["start"])
     requested_end = date.fromisoformat(window["end"])
     normalized = normalize_weights(
-        (holding.asset_id, holding.raw_weight) for holding in portfolio.holdings
+        (holding.asset_id, holding.raw_weight) for holding in canonical_portfolio.holdings
     )
     if normalized["status"] != Status.OK.value:
         return normalized
-    holding_by_id = {holding.asset_id: holding for holding in portfolio.holdings}
+    holding_by_id = {
+        holding.asset_id: holding for holding in canonical_portfolio.holdings
+    }
     resolved_bindings: list[_SeriesBinding] = []
     flags: set[QualityFlag] = set()
 
-    if any(not _valid_proxy_consent_shape(consent) for consent in proxy_consents):
-        return unavailable(
-            ReasonCode.INVALID_INPUT,
-            "Proxy consent must contain complete typed identity, context, and provenance metadata.",
-            required={"proxy_consent": "complete canonical shape"},
-            observed={"malformed_proxy_consent": True},
-        )
     active_consents = [
         consent
-        for consent in proxy_consents
+        for consent in canonical_proxy_consents
         if consent.episode_id == episode_id
         and consent.affected_dates == (requested_start, requested_end)
     ]
@@ -188,15 +343,7 @@ def historical_replay(
 
     for asset_id in normalized["asset_ids"]:
         holding = holding_by_id[asset_id]
-        source_series = series_by_asset.get(asset_id)
-        if source_series is not None and not isinstance(source_series, AssetSeries):
-            return unavailable(
-                ReasonCode.INVALID_INPUT,
-                "Historical replay accepts only identity-bearing AssetSeries objects.",
-                affected_asset_ids=[asset_id],
-                required={"series_type": "AssetSeries"},
-                observed={"malformed_series_object": True},
-            )
+        source_series = canonical_series_by_asset.get(asset_id)
         if source_series is not None:
             identity_error, _ = _validate_series_binding(
                 _SeriesBinding(asset_id, source_series)
@@ -256,7 +403,7 @@ def historical_replay(
                         "proxy_opt_in": consent is not None,
                     },
                 )
-            proxy = series_by_asset.get(consent.proxy_asset_id)
+            proxy = canonical_series_by_asset.get(consent.proxy_asset_id)
             if proxy is None:
                 return unavailable(
                     ReasonCode.MISSING_EPISODE_COVERAGE,
@@ -264,14 +411,6 @@ def historical_replay(
                     affected_asset_ids=[asset_id],
                     required={"proxy_asset_id": consent.proxy_asset_id},
                     observed={"proxy_series_supplied": False},
-                )
-            if not isinstance(proxy, AssetSeries):
-                return unavailable(
-                    ReasonCode.INVALID_INPUT,
-                    "Historical replay accepts only identity-bearing proxy AssetSeries objects.",
-                    affected_asset_ids=[asset_id],
-                    required={"proxy_series_type": "AssetSeries"},
-                    observed={"malformed_proxy_series_object": True},
                 )
             source_series = proxy
             proxy_binding = _SeriesBinding(
@@ -308,11 +447,11 @@ def historical_replay(
 
     aligned = _align_series_bindings(
         resolved_bindings,
-        portfolio.reporting_currency,
+        canonical_portfolio.reporting_currency,
         episode_id=episode_id,
         affected_dates=(requested_start, requested_end),
-        fx_series=fx_series,
-        price_only_opt_in_asset_ids=price_only_opt_in_asset_ids,
+        fx_series=tuple(canonical_fx_series),
+        price_only_opt_in_asset_ids=canonical_price_only_opt_ins,
     )
     if aligned["status"] != Status.OK.value:
         return aligned
@@ -425,7 +564,7 @@ def historical_replay(
             "drawdown": "simple_arithmetic_return",
         },
         "return_basis": aligned["return_basis"],
-        "reporting_currency": portfolio.reporting_currency,
+        "reporting_currency": canonical_portfolio.reporting_currency,
         "limitations": aligned["limitations"],
         "provenance": aligned["provenance"],
         "proxy_metadata": aligned["proxy_metadata"],
