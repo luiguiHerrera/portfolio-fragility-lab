@@ -30,9 +30,18 @@ FX_REQUIRED_COLUMNS = frozenset(
 class PortfolioInputError(ValueError):
     """A stable, machine-readable local-input failure."""
 
-    def __init__(self, message: str, *, reason_code: str = "INVALID_INPUT") -> None:
+    def __init__(
+        self,
+        message: str,
+        *,
+        reason_code: str = "INVALID_INPUT",
+        required: Mapping[str, Any] | None = None,
+        observed: Mapping[str, Any] | None = None,
+    ) -> None:
         super().__init__(message)
         self.reason_code = reason_code
+        self.required = dict(required or {})
+        self.observed = dict(observed or {})
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -40,8 +49,8 @@ class PortfolioInputError(ValueError):
             "reason_code": self.reason_code,
             "message": str(self),
             "affected_asset_ids": [],
-            "required": {},
-            "observed": {},
+            "required": dict(self.required),
+            "observed": dict(self.observed),
         }
 
 
@@ -51,9 +60,27 @@ class _PortfolioSnapshot:
     reporting_currency: str | None
 
 
+def _strict_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise PortfolioInputError(
+                f"Duplicate JSON object member {key!r} is ambiguous.",
+                reason_code="DUPLICATE_KEY",
+                required={"json_object_member_names": "unique"},
+                observed={"duplicate_key": key},
+            )
+        result[key] = value
+    return result
+
+
 def _read_json(path: Path) -> Any:
     try:
-        return json.loads(path.read_text(encoding="utf-8"), parse_constant=_reject_constant)
+        return json.loads(
+            path.read_text(encoding="utf-8"),
+            object_pairs_hook=_strict_object,
+            parse_constant=_reject_constant,
+        )
     except OSError as error:
         raise PortfolioInputError(f"Cannot read {path}: {error.strerror or error}") from error
     except json.JSONDecodeError as error:
@@ -336,8 +363,24 @@ def load_shocks(source: Any) -> dict[str, float]:
         raise PortfolioInputError("Shocks must be a non-empty JSON object mapping asset to arithmetic shock.")
     payload = dict(payload)
     shocks: dict[str, float] = {}
+    raw_asset_by_canonical: dict[str, str] = {}
     for asset, value in payload.items():
         if type(asset) is not str or not asset.strip():
             raise PortfolioInputError("Shock asset identifiers must be non-empty strings.")
-        shocks[asset.strip()] = _number(value, field="shock", row_number=1)
+        canonical_asset = asset.strip()
+        previous_raw_asset = raw_asset_by_canonical.get(canonical_asset)
+        if previous_raw_asset is not None and previous_raw_asset != asset:
+            raise PortfolioInputError(
+                "Shock identifiers collide after surrounding-whitespace normalization: "
+                f"{previous_raw_asset!r} and {asset!r} both become {canonical_asset!r}.",
+                reason_code="IDENTIFIER_COLLISION",
+                required={"normalized_shock_identifiers": "unique"},
+                observed={
+                    "canonical_identifier": canonical_asset,
+                    "raw_identifiers": [previous_raw_asset, asset],
+                    "normalization": "STRIP_SURROUNDING_WHITESPACE",
+                },
+            )
+        raw_asset_by_canonical[canonical_asset] = asset
+        shocks[canonical_asset] = _number(value, field="shock", row_number=1)
     return shocks
