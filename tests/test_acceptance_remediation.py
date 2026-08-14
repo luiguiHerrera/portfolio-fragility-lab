@@ -174,6 +174,141 @@ class AcceptanceRemediationTests(unittest.TestCase):
         self.assertEqual(allowed.portfolio["history"]["status"], "OK")
         self.assertIn("PRICE_RETURN_ONLY", allowed.portfolio["history"]["quality_flags"])
 
+    def test_m03_validate_never_overwrites_structural_failure_without_history(self):
+        malformed_containers = (
+            "B",
+            b"B",
+            {"B"},
+            {"B": True},
+            None,
+            1,
+            (1,),
+            [None],
+            ("B", 1),
+        )
+        for malformed in malformed_containers:
+            with self.subTest(malformed=malformed):
+                result = validate(
+                    {"B": 1},
+                    reporting_currency="USD",
+                    price_only_opt_in_asset_ids=malformed,
+                )
+                payload = result.to_dict()
+                self.assertEqual(result.status, "UNAVAILABLE")
+                self.assertEqual(payload["validation"]["status"], "UNAVAILABLE")
+                self.assertEqual(payload["validation"]["reason_code"], "INVALID_INPUT")
+                self.assertEqual(payload["validation"]["history"], "NOT_SUPPLIED")
+                for section in (result.risk, result.clusters, result.drawdown):
+                    self.assertEqual(section["status"], result.status)
+                    self.assertEqual(
+                        section["reason_code"], payload["validation"]["reason_code"]
+                    )
+                    self.assertEqual(section["message"], payload["validation"]["message"])
+                json.dumps(payload, allow_nan=False, sort_keys=True)
+
+        invalid_portfolio = validate(
+            {"A": -1, "B": 2},
+            reporting_currency="USD",
+        ).to_dict()
+        self.assertEqual(invalid_portfolio["status"], "UNAVAILABLE")
+        self.assertEqual(invalid_portfolio["validation"]["status"], "UNAVAILABLE")
+        self.assertEqual(invalid_portfolio["validation"]["portfolio"], "INVALID")
+        self.assertEqual(
+            invalid_portfolio["validation"]["reason_code"],
+            invalid_portfolio["portfolio"]["reason_code"],
+        )
+
+    def test_m03_valid_and_absent_consent_preserve_validation_success(self):
+        for consent in ((), ("B",), ["B"]):
+            with self.subTest(consent=consent):
+                result = validate(
+                    {"B": 1},
+                    reporting_currency="USD",
+                    price_only_opt_in_asset_ids=consent,
+                )
+                self.assertEqual(result.status, "OK")
+                self.assertEqual(result.to_dict()["validation"]["status"], "OK")
+                self.assertEqual(result.risk["reason_code"], "DATA_NOT_SUPPLIED")
+
+        price_history = [
+            {
+                "asset": "B",
+                "date": day,
+                "value": value,
+                "currency": "USD",
+                "return_basis": "PRICE_RETURN_SPLIT_ADJUSTED",
+                "source": "TEST",
+                "provenance": "LOCAL",
+            }
+            for day, value in (
+                ("2024-01-02", 100),
+                ("2024-01-03", 101),
+                ("2024-01-04", 102),
+            )
+        ]
+        with_history = validate(
+            {"B": 1},
+            history=price_history,
+            reporting_currency="USD",
+            price_only_opt_in_asset_ids=["B"],
+        )
+        self.assertEqual(with_history.status, "OK")
+        self.assertEqual(with_history.to_dict()["validation"]["status"], "OK")
+        self.assertIn("PRICE_RETURN_ONLY", with_history.portfolio["history"]["quality_flags"])
+
+    def test_m03_cli_validation_status_is_strict_and_matches_api(self):
+        api_payload = validate(
+            PORTFOLIO,
+            history=HISTORY,
+            reporting_currency="USD",
+            price_only_opt_in_asset_ids=("UNKNOWN",),
+        ).to_dict()
+        code, output, error = self.invoke(
+            "validate",
+            str(PORTFOLIO),
+            "--history",
+            str(HISTORY),
+            "--reporting-currency",
+            "USD",
+            "--price-only-opt-in",
+            "UNKNOWN",
+            "--format",
+            "json",
+        )
+        self.assertEqual((code, error), (1, ""))
+        cli_payload = json.loads(output)
+        self.assertEqual(cli_payload, api_payload)
+        self.assertEqual(cli_payload["status"], "UNAVAILABLE")
+        self.assertEqual(cli_payload["validation"]["reason_code"], "INVALID_INPUT")
+        json.dumps(cli_payload, allow_nan=False, sort_keys=True)
+
+        code, human, error = self.invoke(
+            "validate",
+            str(PORTFOLIO),
+            "--history",
+            str(HISTORY),
+            "--reporting-currency",
+            "USD",
+            "--price-only-opt-in",
+            "UNKNOWN",
+        )
+        self.assertEqual((code, error), (1, ""))
+        self.assertIn("Status: UNAVAILABLE", human)
+        self.assertIn("Validation: UNAVAILABLE/INVALID_INPUT", human)
+
+        code, output, error = self.invoke(
+            "validate",
+            str(PORTFOLIO),
+            "--price-only-opt-in",
+            "--format",
+            "json",
+        )
+        self.assertEqual((code, error), (2, ""))
+        malformed_cli = json.loads(output)
+        self.assertEqual(malformed_cli["status"], "UNAVAILABLE")
+        self.assertEqual(malformed_cli["portfolio"]["reason_code"], "INVALID_INPUT")
+        json.dumps(malformed_cli, allow_nan=False, sort_keys=True)
+
     def test_m04_human_portfolio_failure_includes_json_reason_and_message(self):
         portfolio = self.temp_path / "negative.csv"
         portfolio.write_text("asset,weight\nA,-1\nB,2\n", encoding="utf-8")

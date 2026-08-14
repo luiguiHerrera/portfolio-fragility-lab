@@ -124,14 +124,27 @@ def _append_warnings(payload: dict[str, Any], *sections: dict[str, Any]) -> None
 
 
 def _price_only_consent_error(value: Any) -> dict[str, Any] | None:
-    if type(value) in (tuple, list):
-        return None
-    return unavailable(
-        ReasonCode.INVALID_INPUT,
-        "Price-only consent must be supplied as a tuple or list of asset identifiers.",
-        required={"price_only_opt_in_asset_ids": "tuple or list of strings"},
-        observed={"container_type": type(value).__name__},
-    )
+    if type(value) not in (tuple, list):
+        return unavailable(
+            ReasonCode.INVALID_INPUT,
+            "Price-only consent must be supplied as a tuple or list of asset identifiers.",
+            required={"price_only_opt_in_asset_ids": "tuple or list of strings"},
+            observed={"container_type": type(value).__name__},
+        )
+    invalid_item_indices = [
+        index for index, asset_id in enumerate(value) if type(asset_id) is not str
+    ]
+    if invalid_item_indices:
+        return unavailable(
+            ReasonCode.INVALID_INPUT,
+            "Price-only consent identifiers must be plain strings.",
+            required={"price_only_opt_in_asset_ids": "tuple or list of strings"},
+            observed={
+                "container_type": type(value).__name__,
+                "invalid_item_indices": invalid_item_indices,
+            },
+        )
+    return None
 
 
 def analyze(
@@ -350,8 +363,36 @@ def validate(
     )
     payload = result.to_dict()
     payload["operation"] = "validate"
+    portfolio_state = payload["portfolio"]
     history_state = payload["portfolio"].get("history", {"status": "NOT_SUPPLIED"})
-    if history is not None and history_state["status"] != "OK":
+    structural_failure = next(
+        (
+            payload[name]
+            for name in ("risk", "clusters", "drawdown")
+            if payload[name].get("reason_code") == ReasonCode.INVALID_INPUT.value
+        ),
+        None,
+    )
+    if portfolio_state["status"] != "OK":
+        failure = portfolio_state
+        payload["validation"] = {
+            "status": failure["status"],
+            "portfolio": "INVALID",
+            "history": "NOT_VALIDATED" if history is not None else "NOT_SUPPLIED",
+            "reason_code": failure.get("reason_code", "INVALID_INPUT"),
+            "message": failure.get("message", "Portfolio input is invalid."),
+        }
+        payload["status"] = failure["status"]
+    elif structural_failure is not None:
+        payload["validation"] = {
+            "status": structural_failure["status"],
+            "portfolio": "VALID",
+            "history": "INVALID" if history is not None else history_state["status"],
+            "reason_code": structural_failure["reason_code"],
+            "message": structural_failure["message"],
+        }
+        payload["status"] = structural_failure["status"]
+    elif history is not None and history_state["status"] != "OK":
         failure = payload["risk"]
         payload["validation"] = {
             "status": "UNAVAILABLE",
