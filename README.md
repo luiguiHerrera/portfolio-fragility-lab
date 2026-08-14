@@ -12,8 +12,6 @@ From a checkout:
 python -m pip install .
 ```
 
-An OSS license has not yet been authorized. The package can be built and used locally, but the repository does not grant public redistribution rights until the owner adds a license.
-
 ## First CLI analysis
 
 List the installed offline example files:
@@ -46,7 +44,13 @@ pfl replay portfolio.csv --history history.csv \
 pfl stress portfolio.csv --shocks stress.json --reporting-currency USD
 ```
 
-Invalid input exits nonzero. Commands never modify the supplied files.
+CLI exit codes are stable across human and JSON output:
+
+- `0`: successful request with a top-level `OK` result;
+- `1`: completed request with a top-level `UNAVAILABLE` or other non-`OK` analytical result;
+- `2`: typed parsing, input, or CLI request failure.
+
+Commands never modify the supplied files.
 
 ## First Python analysis
 
@@ -129,6 +133,7 @@ All use bundled deterministic synthetic data and public API imports only.
 - [Architecture contract](docs/ARCHITECTURE.md)
 - [Contributing](CONTRIBUTING.md)
 - [Changelog](CHANGELOG.md)
+- [MIT license](LICENSE)
 - [Canonical conformance contract](fixtures/contracts/pfl-conformance-fixture-contract-v0.1.json)
 
 Run the tests and frozen conformance cases:

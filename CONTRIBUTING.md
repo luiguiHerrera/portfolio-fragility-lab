@@ -38,4 +38,4 @@ isolated wheel install and installed `pfl`/Python smoke checks
 strict JSON parsing for fixtures, notebooks, and representative CLI results
 ```
 
-New runtime dependencies require justification and review. Keep examples deterministic and offline, notebooks limited to the permanent set, and public root exports intentional. An OSS license still requires separate owner authorization.
+New runtime dependencies require justification and review. Keep examples deterministic and offline, notebooks limited to the permanent set, and public root exports intentional.
