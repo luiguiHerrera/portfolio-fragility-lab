@@ -409,4 +409,4 @@ def validate(
             "history": history_state["status"],
         }
         payload["status"] = "OK"
-    return AnalysisResult(payload)
+    return finish_result(payload)

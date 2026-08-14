@@ -9,6 +9,16 @@ from typing import Any
 RESULT_SCHEMA_VERSION = "pfl-result/0.1.0"
 METHODOLOGY_VERSION = "pfl-methodology/0.1.0"
 SCENARIO_REGISTRY_VERSION = "pfl-scenario-registry/0.1.0"
+RESULT_SECTION_NAMES = (
+    "portfolio",
+    "concentration",
+    "risk",
+    "clusters",
+    "drawdown",
+    "replay",
+    "stress",
+    "counterfactuals",
+)
 
 
 class AnalysisResult:
@@ -138,23 +148,35 @@ def result_payload(operation: str, *, status: str = "OK") -> dict[str, Any]:
     }
 
 
+def _aggregate_status(payload: dict[str, Any]) -> str:
+    """Apply public result-status precedence without changing section semantics.
+
+    An already non-OK operation status remains authoritative.  For an otherwise
+    successful partial result, structural ``INVALID_INPUT`` in any request-validity
+    section dominates ``OK``.  Other typed section unavailability remains partial
+    and does not erase valid weight-only results.
+    """
+    current = str(payload["status"])
+    if current != "OK":
+        return current
+    section_names = RESULT_SECTION_NAMES + (("validation",) if "validation" in payload else ())
+    if any(
+        isinstance(payload.get(name), dict)
+        and payload[name].get("reason_code") == "INVALID_INPUT"
+        for name in section_names
+    ):
+        return "UNAVAILABLE"
+    return current
+
+
 def finish_result(payload: dict[str, Any]) -> AnalysisResult:
-    sections = (
-        "portfolio",
-        "concentration",
-        "risk",
-        "clusters",
-        "drawdown",
-        "replay",
-        "stress",
-        "counterfactuals",
-    )
+    payload["status"] = _aggregate_status(payload)
     payload["availability"]["sections"] = [
         {
             "section": name,
             "status": payload[name]["status"],
             "reason_code": payload[name].get("reason_code"),
         }
-        for name in sections
+        for name in RESULT_SECTION_NAMES
     ]
     return AnalysisResult(payload)
