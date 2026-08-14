@@ -7,7 +7,14 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from .models import ReasonCode, Status
-from .validation import compensated_dot, neumaier_sum, unavailable, validate_square_matrix, validate_weight_vector
+from .validation import (
+    compensated_dot,
+    enforce_finite_result,
+    neumaier_sum,
+    unavailable,
+    validate_square_matrix,
+    validate_weight_vector,
+)
 
 HYPOTHETICAL_DISCLOSURE = "Illustrative assumptions, not a forecast or historical replay."
 SCENARIO_BUCKETS = (
@@ -77,7 +84,12 @@ def resolve_shocks(
         else:
             shock = 0.0
             source = "UNSPECIFIED_ZERO"
-        if not math.isfinite(shock) or shock < -1.0:
+        if (
+            isinstance(shock, bool)
+            or not isinstance(shock, (int, float))
+            or not math.isfinite(shock)
+            or shock < -1.0
+        ):
             return unavailable(
                 ReasonCode.INVALID_INPUT,
                 "Direct arithmetic shocks must be finite and at least -1.",
@@ -87,13 +99,13 @@ def resolve_shocks(
             )
         resolved.append(float(shock))
         sources.append(source)
-    return {
+    return enforce_finite_result({
         "status": Status.OK.value,
         "asset_ids": list(asset_ids),
         "resolved_direct_shocks": resolved,
         "shock_sources": sources,
         "quality_flags": [],
-    }
+    }, affected_asset_ids=asset_ids)
 
 
 def direct_stress(
@@ -112,7 +124,11 @@ def direct_stress(
             observed={"weights": list(normalized_weights)},
         )
     if len(resolved_direct_shocks) != len(asset_ids) or any(
-        not math.isfinite(shock) or shock < -1.0 for shock in resolved_direct_shocks
+        isinstance(shock, bool)
+        or not isinstance(shock, (int, float))
+        or not math.isfinite(shock)
+        or shock < -1.0
+        for shock in resolved_direct_shocks
     ):
         return unavailable(
             ReasonCode.INVALID_INPUT,
@@ -126,13 +142,13 @@ def direct_stress(
         for weight, shock in zip(normalized_weights, resolved_direct_shocks, strict=True)
     ]
     stress_return = neumaier_sum(contributions)
-    return {
+    return enforce_finite_result({
         "status": Status.OK.value,
         "asset_contributions": contributions,
         "portfolio_stress_return": stress_return,
         "stressed_portfolio_value_per_unit": 1.0 + stress_return,
         "quality_flags": [],
-    }
+    }, affected_asset_ids=asset_ids)
 
 
 def covariance_stress(
@@ -181,7 +197,13 @@ def covariance_stress(
                 "multiplier_length": len(volatility_multipliers),
             },
         )
-    if any(not math.isfinite(value) or value < 0 for value in annual_volatility):
+    if any(
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not math.isfinite(value)
+        or value < 0
+        for value in annual_volatility
+    ):
         return unavailable(
             ReasonCode.INVALID_INPUT,
             "Annual volatility values must be finite and non-negative.",
@@ -189,7 +211,13 @@ def covariance_stress(
             required={"volatility_minimum": 0},
             observed={"invalid_volatility": True},
         )
-    if any(not math.isfinite(value) or value < 0 for value in volatility_multipliers):
+    if any(
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not math.isfinite(value)
+        or value < 0
+        for value in volatility_multipliers
+    ):
         return unavailable(
             ReasonCode.INVALID_INPUT,
             "Volatility multipliers must be finite and non-negative.",
@@ -197,7 +225,12 @@ def covariance_stress(
             required={"volatility_multiplier_minimum": 0},
             observed={"invalid_multiplier": True},
         )
-    if not math.isfinite(correlation_convergence_lambda) or not 0 <= correlation_convergence_lambda <= 1:
+    if (
+        isinstance(correlation_convergence_lambda, bool)
+        or not isinstance(correlation_convergence_lambda, (int, float))
+        or not math.isfinite(correlation_convergence_lambda)
+        or not 0 <= correlation_convergence_lambda <= 1
+    ):
         return unavailable(
             ReasonCode.INVALID_INPUT,
             "Correlation convergence lambda must lie in [0, 1].",
@@ -239,7 +272,7 @@ def covariance_stress(
             observed={"portfolio_variance": variance},
         )
     variance = max(variance, 0.0)
-    return {
+    return enforce_finite_result({
         "status": Status.OK.value,
         "stressed_asset_volatility": stressed_volatility,
         "stressed_correlation": stressed_correlation,
@@ -247,7 +280,7 @@ def covariance_stress(
         "stressed_portfolio_variance": variance,
         "stressed_portfolio_volatility": math.sqrt(variance),
         "quality_flags": [],
-    }
+    }, affected_asset_ids=asset_ids)
 
 
 def multi_stress(
@@ -259,11 +292,11 @@ def multi_stress(
         return direct_result
     if covariance_result.get("status") != Status.OK.value:
         return covariance_result
-    return {
+    return enforce_finite_result({
         "status": Status.OK.value,
         "semantics": "HYPOTHETICAL_STRESS",
         "direct": direct_result,
         "covariance": covariance_result,
         "required_disclosure": HYPOTHETICAL_DISCLOSURE,
         "quality_flags": [],
-    }
+    })

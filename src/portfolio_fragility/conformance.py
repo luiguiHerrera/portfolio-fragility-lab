@@ -6,6 +6,7 @@ import argparse
 import hashlib
 import json
 import math
+import re
 from pathlib import Path
 from typing import Any
 
@@ -15,6 +16,7 @@ from .concentration import concentration_metrics
 from .counterfactual import change_holding, remove_holding
 from .drawdown import drawdown_analysis, static_share_path
 from .risk import portfolio_risk
+from .replay import historical_asset_availability
 from .stress import direct_stress
 from .validation import neumaier_sum, normalize_weights
 
@@ -94,27 +96,12 @@ def execute_fixture(fixture: dict[str, Any]) -> dict[str, Any]:
             observation_count=inputs["observation_count"],
         )
     if fixture_id == "UNAVAILABLE_ASSET_NOT_EXIST_001":
-        later = [
-            asset_id
-            for asset_id in inputs["positive_weight_asset_ids"]
-            if inputs["asset_inception_dates"][asset_id] > "2002-10-09"
-        ]
-        asset_id = sorted(later)[0]
-        return {
-            "status": "UNAVAILABLE",
-            "reason_code": "ASSET_NOT_EXIST",
-            "message": f"{asset_id} did not exist during {inputs['episode_id']}; no proxy was authorized.",
-            "affected_asset_ids": [asset_id],
-            "required": {
-                "coverage_start": "2000-03-10",
-                "coverage_end": "2002-10-09",
-                "proxy_rule": "EXPLICIT_USER_OPT_IN",
-            },
-            "observed": {
-                "inception_date": inputs["asset_inception_dates"][asset_id],
-                "proxy_opt_in": inputs["proxy_opt_in"],
-            },
-        }
+        return historical_asset_availability(
+            inputs["positive_weight_asset_ids"],
+            inputs["asset_inception_dates"],
+            inputs["episode_id"],
+            proxy_opt_in=inputs["proxy_opt_in"],
+        )
     raise ValueError(f"No executor for canonical fixture {fixture_id}")
 
 
@@ -124,6 +111,22 @@ def _numeric_tolerance(contract: dict[str, Any], comparison: dict[str, Any]) -> 
         return None
     tolerance = contract["default_tolerances"][tolerance_class]
     return float(tolerance["absolute"]), float(tolerance["relative"])
+
+
+def _field_tolerance(
+    path: str,
+    default: tuple[float, float] | None,
+    field_overrides: dict[str, Any],
+) -> tuple[float, float] | None:
+    for contract_path, override in field_overrides.items():
+        suffix = contract_path.removeprefix("$.expected")
+        normalized = "$" + suffix if contract_path.startswith("$.expected") else contract_path
+        pattern = re.escape(normalized).replace(r"\[\*\]", r"\[\d+\]")
+        if re.fullmatch(pattern, path):
+            if override == "EXACT":
+                return None
+            return float(override["absolute"]), float(override["relative"])
+    return default
 
 
 def _check_invariants(fixture: dict[str, Any], actual: dict[str, Any]) -> list[str]:
@@ -164,6 +167,7 @@ def _compare(
     path: str,
     failures: list[dict[str, Any]],
     fixture_id: str,
+    field_overrides: dict[str, Any],
 ) -> None:
     if isinstance(expected, dict):
         if not isinstance(actual, dict) or set(actual) != set(expected):
@@ -180,7 +184,15 @@ def _compare(
             )
             return
         for key in expected:
-            _compare(expected[key], actual[key], tolerance, f"{path}.{key}", failures, fixture_id)
+            _compare(
+                expected[key],
+                actual[key],
+                tolerance,
+                f"{path}.{key}",
+                failures,
+                fixture_id,
+                field_overrides,
+            )
         return
     if isinstance(expected, list):
         if not isinstance(actual, list) or len(actual) != len(expected):
@@ -197,10 +209,19 @@ def _compare(
             )
             return
         for index, value in enumerate(expected):
-            _compare(value, actual[index], tolerance, f"{path}[{index}]", failures, fixture_id)
+            _compare(
+                value,
+                actual[index],
+                tolerance,
+                f"{path}[{index}]",
+                failures,
+                fixture_id,
+                field_overrides,
+            )
         return
+    effective_tolerance = _field_tolerance(path, tolerance, field_overrides)
     if (
-        tolerance is not None
+        effective_tolerance is not None
         and isinstance(expected, (int, float))
         and not isinstance(expected, bool)
         and isinstance(actual, (int, float))
@@ -208,7 +229,7 @@ def _compare(
     ):
         absolute_error = abs(float(actual) - float(expected))
         relative_error = absolute_error / abs(float(expected)) if expected else absolute_error
-        allowed = tolerance[0] + tolerance[1] * abs(float(expected))
+        allowed = effective_tolerance[0] + effective_tolerance[1] * abs(float(expected))
         if not math.isfinite(float(actual)) or absolute_error > allowed:
             failures.append(
                 {
@@ -218,7 +239,30 @@ def _compare(
                     "actual": actual,
                     "absolute_error": absolute_error,
                     "relative_error": relative_error,
-                    "tolerance": {"absolute": tolerance[0], "relative": tolerance[1]},
+                    "tolerance": {
+                        "absolute": effective_tolerance[0],
+                        "relative": effective_tolerance[1],
+                    },
+                }
+            )
+        return
+    if (
+        effective_tolerance is None
+        and isinstance(expected, (int, float))
+        and not isinstance(expected, bool)
+        and isinstance(actual, (int, float))
+        and not isinstance(actual, bool)
+    ):
+        if type(actual) is not type(expected) or actual != expected:
+            failures.append(
+                {
+                    "fixture_id": fixture_id,
+                    "json_path": path,
+                    "expected": expected,
+                    "actual": actual,
+                    "absolute_error": abs(float(actual) - float(expected)),
+                    "relative_error": None,
+                    "tolerance": "EXACT",
                 }
             )
         return
@@ -259,7 +303,15 @@ def run_conformance(contract_path: str | Path) -> dict[str, Any]:
             )
             continue
         tolerance = _numeric_tolerance(contract, fixture["comparison"])
-        _compare(fixture["expected"], actual, tolerance, "$", failures, fixture["fixture_id"])
+        _compare(
+            fixture["expected"],
+            actual,
+            tolerance,
+            "$",
+            failures,
+            fixture["fixture_id"],
+            fixture["comparison"].get("field_overrides", {}),
+        )
         for invariant in _check_invariants(fixture, actual):
             failures.append(
                 {

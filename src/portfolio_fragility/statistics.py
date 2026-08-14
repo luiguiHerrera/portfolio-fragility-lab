@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import math
-import re
 from collections.abc import Mapping, Sequence
 from datetime import date
 from typing import Any
@@ -14,10 +13,17 @@ from .models import (
     QualityFlag,
     ReasonCode,
     ReturnBasis,
+    SeriesBinding,
     Status,
     ordered_quality_flags,
 )
-from .validation import neumaier_sum, unavailable
+from .validation import (
+    enforce_finite_result,
+    is_iso_4217,
+    neumaier_sum,
+    unavailable,
+    validate_square_matrix,
+)
 
 ZERO_VOLATILITY_THRESHOLD = 1e-15
 
@@ -27,25 +33,48 @@ def _canonical_observations(
 ) -> tuple[dict[date, float] | None, dict[str, Any] | None]:
     values: dict[date, float] = {}
     for observation in observations:
-        value = float(observation.value)
-        if not math.isfinite(value) or value <= 0:
+        try:
+            raw_value = observation.value
+            observation_date = observation.date
+            value = float(raw_value)
+        except (AttributeError, TypeError, ValueError):
+            return None, unavailable(
+                ReasonCode.INVALID_INPUT,
+                f"{asset_id} contains a malformed observation.",
+                affected_asset_ids=[asset_id],
+                required={"observation": "dated finite number > 0"},
+                observed={"malformed_observation": True},
+            )
+        if (
+            isinstance(raw_value, bool)
+            or not isinstance(observation_date, date)
+            or not math.isfinite(value)
+            or value <= 0
+        ):
             return None, unavailable(
                 ReasonCode.INVALID_INPUT,
                 f"{asset_id} contains a non-positive or non-finite observation.",
                 affected_asset_ids=[asset_id],
                 required={"observation_value": "finite number > 0"},
-                observed={"date": observation.date.isoformat(), "value": value},
+                observed={
+                    "date": (
+                        observation_date.isoformat()
+                        if isinstance(observation_date, date)
+                        else str(observation_date)
+                    ),
+                    "value": value,
+                },
             )
-        previous = values.get(observation.date)
+        previous = values.get(observation_date)
         if previous is not None and previous != value:
             return None, unavailable(
                 ReasonCode.INVALID_INPUT,
                 f"{asset_id} contains conflicting duplicate observations.",
                 affected_asset_ids=[asset_id],
                 required={"duplicate_values": "identical"},
-                observed={"date": observation.date.isoformat()},
+                observed={"date": observation_date.isoformat()},
             )
-        values[observation.date] = value
+        values[observation_date] = value
     return values, None
 
 
@@ -56,14 +85,29 @@ def align_asset_series(
     fx_series: Sequence[FxSeries] = (),
     price_only_opt_in_asset_ids: Sequence[str] = (),
 ) -> dict[str, Any]:
-    if re.fullmatch(r"[A-Z]{3}", reporting_currency) is None:
+    return align_series_bindings(
+        [SeriesBinding(item.asset_id, item) for item in series],
+        reporting_currency,
+        fx_series=fx_series,
+        price_only_opt_in_asset_ids=price_only_opt_in_asset_ids,
+    )
+
+
+def align_series_bindings(
+    bindings: Sequence[SeriesBinding],
+    reporting_currency: str,
+    *,
+    fx_series: Sequence[FxSeries] = (),
+    price_only_opt_in_asset_ids: Sequence[str] = (),
+) -> dict[str, Any]:
+    if not is_iso_4217(reporting_currency):
         return unavailable(
             ReasonCode.INVALID_INPUT,
-            "Reporting currency is required.",
-            required={"reporting_currency": "three-letter uppercase ISO-4217 code"},
+            "Reporting currency must be an ISO-4217 code.",
+            required={"reporting_currency": "ISO-4217 code"},
             observed={"reporting_currency": reporting_currency},
         )
-    if not series:
+    if not bindings:
         return unavailable(
             ReasonCode.INSUFFICIENT_OBSERVATIONS,
             "At least one asset series is required.",
@@ -71,8 +115,19 @@ def align_asset_series(
             observed={"asset_series_count": 0},
         )
 
-    ordered = sorted(series, key=lambda item: item.asset_id)
-    asset_ids = [item.asset_id for item in ordered]
+    requested_asset_ids = [item.requested_asset_id for item in bindings]
+    if any(
+        not isinstance(requested_asset_id, str) or not requested_asset_id
+        for requested_asset_id in requested_asset_ids
+    ):
+        return unavailable(
+            ReasonCode.INVALID_INPUT,
+            "Requested asset identifiers must be non-empty strings.",
+            required={"requested_asset_id": "non-empty string"},
+            observed={"invalid_requested_asset_id": True},
+        )
+    ordered = sorted(bindings, key=lambda item: item.requested_asset_id)
+    asset_ids = [item.requested_asset_id for item in ordered]
     if len(set(asset_ids)) != len(asset_ids):
         return unavailable(
             ReasonCode.INVALID_INPUT,
@@ -81,16 +136,57 @@ def align_asset_series(
             required={"asset_id": "unique"},
             observed={"asset_ids": asset_ids},
         )
+    for binding in ordered:
+        requested_asset_id = binding.requested_asset_id
+        supplied_asset_id = binding.series.asset_id
+        expected_series_asset_id = binding.proxy_asset_id or requested_asset_id
+        if not requested_asset_id or supplied_asset_id != expected_series_asset_id:
+            return unavailable(
+                ReasonCode.INVALID_INPUT,
+                "Supplied series identity does not match its explicit asset binding.",
+                affected_asset_ids=[requested_asset_id or str(requested_asset_id)],
+                required={
+                    "requested_asset_id": requested_asset_id,
+                    "series_asset_id": expected_series_asset_id,
+                },
+                observed={"series_asset_id": supplied_asset_id},
+            )
+        if binding.proxy_asset_id is not None and binding.proxy_asset_id == requested_asset_id:
+            return unavailable(
+                ReasonCode.INVALID_INPUT,
+                "Requested and proxy asset identities must remain distinct.",
+                affected_asset_ids=[requested_asset_id],
+                required={"proxy_asset_id_distinct": True},
+                observed={"proxy_asset_id": binding.proxy_asset_id},
+            )
     invalid_currency_assets = [
-        item.asset_id for item in ordered if re.fullmatch(r"[A-Z]{3}", item.currency) is None
+        item.requested_asset_id
+        for item in ordered
+        if not is_iso_4217(item.series.currency)
     ]
     if invalid_currency_assets:
         return unavailable(
             ReasonCode.INVALID_INPUT,
-            "Asset currencies must be three-letter uppercase ISO-4217 codes.",
+            "Asset currencies must be ISO-4217 codes.",
             affected_asset_ids=invalid_currency_assets,
-            required={"currency": "three-letter uppercase ISO-4217 code"},
+            required={"currency": "ISO-4217 code"},
             observed={"invalid_currency_asset_ids": invalid_currency_assets},
+        )
+    incomplete_provenance_assets = [
+        item.requested_asset_id
+        for item in ordered
+        if not isinstance(item.series.coverage.source, str)
+        or not item.series.coverage.source.strip()
+        or not isinstance(item.series.coverage.provenance, str)
+        or not item.series.coverage.provenance.strip()
+    ]
+    if incomplete_provenance_assets:
+        return unavailable(
+            ReasonCode.INVALID_INPUT,
+            "Asset series require non-empty source and provenance metadata.",
+            affected_asset_ids=incomplete_provenance_assets,
+            required={"source": "non-empty", "provenance": "non-empty"},
+            observed={"incomplete_asset_ids": incomplete_provenance_assets},
         )
 
     opted_in = set(price_only_opt_in_asset_ids)
@@ -104,12 +200,14 @@ def align_asset_series(
             observed={"unknown_asset_ids": unknown_opt_ins},
         )
     price_only = {
-        item.asset_id
+        item.requested_asset_id
         for item in ordered
-        if item.return_basis == ReturnBasis.PRICE_RETURN_SPLIT_ADJUSTED
+        if item.series.return_basis == ReturnBasis.PRICE_RETURN_SPLIT_ADJUSTED
     }
     unadjusted = [
-        item.asset_id for item in ordered if item.return_basis == ReturnBasis.UNADJUSTED_PRICE
+        item.requested_asset_id
+        for item in ordered
+        if item.series.return_basis == ReturnBasis.UNADJUSTED_PRICE
     ]
     if unadjusted:
         return unavailable(
@@ -131,6 +229,21 @@ def align_asset_series(
 
     fx_lookup: dict[tuple[str, str], FxSeries] = {}
     for item in fx_series:
+        if (
+            not is_iso_4217(item.reporting_currency)
+            or not is_iso_4217(item.local_currency)
+            or not isinstance(item.provenance, str)
+            or not item.provenance.strip()
+        ):
+            return unavailable(
+                ReasonCode.INVALID_INPUT,
+                "FX series require ISO-4217 currencies and non-empty provenance.",
+                required={"currencies": "ISO-4217", "provenance": "non-empty"},
+                observed={
+                    "reporting_currency": item.reporting_currency,
+                    "local_currency": item.local_currency,
+                },
+            )
         key = (item.reporting_currency, item.local_currency)
         if key in fx_lookup:
             return unavailable(
@@ -141,20 +254,22 @@ def align_asset_series(
             )
         fx_lookup[key] = item
     converted: dict[str, dict[date, float]] = {}
-    for item in ordered:
-        local_values, error = _canonical_observations(item.asset_id, item.observations)
+    for binding in ordered:
+        requested_asset_id = binding.requested_asset_id
+        item = binding.series
+        local_values, error = _canonical_observations(requested_asset_id, item.observations)
         if error:
             return error
         assert local_values is not None
         if item.currency == reporting_currency:
-            converted[item.asset_id] = local_values
+            converted[requested_asset_id] = local_values
             continue
         fx = fx_lookup.get((reporting_currency, item.currency))
         if fx is None:
             return unavailable(
                 ReasonCode.FX_UNAVAILABLE,
                 f"FX history is unavailable for {item.currency} to {reporting_currency}.",
-                affected_asset_ids=[item.asset_id],
+                affected_asset_ids=[requested_asset_id],
                 required={"currency_pair": f"{reporting_currency}_PER_{item.currency}"},
                 observed={"fx_series": False},
             )
@@ -169,11 +284,11 @@ def align_asset_series(
             return unavailable(
                 ReasonCode.FX_UNAVAILABLE,
                 f"FX history is incomplete for {item.currency} to {reporting_currency}.",
-                affected_asset_ids=[item.asset_id],
+                affected_asset_ids=[requested_asset_id],
                 required={"fx_on_each_local_valuation_date": True},
                 observed={"missing_fx_dates": [day.isoformat() for day in missing_fx_dates]},
             )
-        converted[item.asset_id] = {
+        converted[requested_asset_id] = {
             day: value * fx_values[day]
             for day, value in local_values.items()
             if day in fx_values
@@ -206,9 +321,10 @@ def align_asset_series(
     provenance = {
         "assets": [
             {
-                "asset_id": item.asset_id,
-                "source": item.coverage.source,
-                "provenance": item.coverage.provenance,
+                "asset_id": item.requested_asset_id,
+                "series_asset_id": item.series.asset_id,
+                "source": item.series.coverage.source,
+                "provenance": item.series.coverage.provenance,
             }
             for item in ordered
         ],
@@ -221,13 +337,13 @@ def align_asset_series(
                 fx_series, key=lambda value: (value.reporting_currency, value.local_currency)
             )
             if any(
-                asset.currency == item.local_currency
+                asset.series.currency == item.local_currency
                 and item.reporting_currency == reporting_currency
                 for asset in ordered
             )
         ],
     }
-    return {
+    return enforce_finite_result({
         "status": Status.OK.value,
         "asset_ids": asset_ids,
         "dates": [day.isoformat() for day in common_dates],
@@ -241,7 +357,7 @@ def align_asset_series(
         "limitations": limitations,
         "provenance": provenance,
         "quality_flags": ordered_quality_flags(flags),
-    }
+    }, affected_asset_ids=asset_ids)
 
 
 def simple_returns(
@@ -254,7 +370,15 @@ def simple_returns(
             required={"aligned_valuations_minimum": 2},
             observed={"aligned_valuations": len(dates)},
         )
-    parsed_dates = [date.fromisoformat(day) for day in dates]
+    try:
+        parsed_dates = [date.fromisoformat(day) for day in dates]
+    except (TypeError, ValueError):
+        return unavailable(
+            ReasonCode.INVALID_INPUT,
+            "Dates must use YYYY-MM-DD.",
+            required={"date_format": "YYYY-MM-DD"},
+            observed={"dates": list(dates)},
+        )
     width = len(values[0])
     if width == 0 or any(len(row) != width for row in values):
         return unavailable(
@@ -280,7 +404,14 @@ def simple_returns(
             continue
         row: list[float] = []
         for previous, current in zip(values[index - 1], values[index], strict=True):
-            if not math.isfinite(previous) or not math.isfinite(current) or previous <= 0 or current <= 0:
+            if (
+                isinstance(previous, bool)
+                or isinstance(current, bool)
+                or not math.isfinite(previous)
+                or not math.isfinite(current)
+                or previous <= 0
+                or current <= 0
+            ):
                 return unavailable(
                     ReasonCode.INVALID_INPUT,
                     "Aligned values must be finite and positive.",
@@ -291,13 +422,13 @@ def simple_returns(
         returns.append(row)
         return_dates.append(dates[index])
     flags = [QualityFlag.GAPPED_SERIES.value] if excluded_gap_end_dates else []
-    return {
+    return enforce_finite_result({
         "status": Status.OK.value,
         "dates": return_dates,
         "returns": returns,
         "excluded_gap_end_dates": excluded_gap_end_dates,
         "quality_flags": flags,
-    }
+    })
 
 
 def sample_covariance(
@@ -335,7 +466,10 @@ def sample_covariance(
             required={"aligned_returns_minimum": required_minimum},
             observed={"aligned_returns": count},
         )
-    if any(any(not math.isfinite(value) for value in row) for row in selected):
+    if any(
+        any(isinstance(value, bool) or not math.isfinite(value) for value in row)
+        for row in selected
+    ):
         return unavailable(
             ReasonCode.INVALID_INPUT,
             "Returns must be finite.",
@@ -359,7 +493,7 @@ def sample_covariance(
     annual = [[252.0 * value for value in row] for row in daily]
     annual_volatility = [math.sqrt(max(annual[index][index], 0.0)) for index in range(width)]
     flags = {QualityFlag.LOW_SAMPLE} if 60 <= count <= 251 else set()
-    return {
+    return enforce_finite_result({
         "status": Status.OK.value,
         "asset_ids": list(asset_ids),
         "means_daily": means,
@@ -368,20 +502,48 @@ def sample_covariance(
         "volatility_annual": annual_volatility,
         "observation_count": count,
         "quality_flags": ordered_quality_flags(flags),
-    }
+    }, affected_asset_ids=asset_ids)
 
 
 def correlation_from_covariance(
     asset_ids: Sequence[str], covariance_daily: Sequence[Sequence[float]]
 ) -> dict[str, Any]:
     width = len(asset_ids)
-    if len(covariance_daily) != width or any(len(row) != width for row in covariance_daily):
+    if (
+        any(not isinstance(asset_id, str) or not asset_id for asset_id in asset_ids)
+        or list(asset_ids) != sorted(asset_ids)
+        or len(set(asset_ids)) != len(asset_ids)
+        or not asset_ids
+    ):
         return unavailable(
             ReasonCode.INVALID_INPUT,
-            "Covariance matrix shape does not match asset identifiers.",
+            "Asset identifiers must be unique and in canonical order.",
             affected_asset_ids=asset_ids,
-            required={"matrix_size": width},
+            required={"asset_order": "ascending Unicode code-point order"},
+            observed={"asset_ids": list(asset_ids)},
+        )
+    try:
+        validate_square_matrix(asset_ids, covariance_daily)
+    except ValueError as error:
+        return unavailable(
+            ReasonCode.INVALID_INPUT,
+            str(error),
+            affected_asset_ids=asset_ids,
+            required={"covariance": "finite symmetric square matrix"},
             observed={"matrix_rows": len(covariance_daily)},
+        )
+    negative_variances = [
+        asset_ids[index]
+        for index in range(width)
+        if covariance_daily[index][index] < -1e-15
+    ]
+    if negative_variances:
+        return unavailable(
+            ReasonCode.INVALID_INPUT,
+            "Covariance diagonal contains a materially negative variance.",
+            affected_asset_ids=negative_variances,
+            required={"variance_minimum": -1e-15},
+            observed={"negative_variance_asset_ids": negative_variances},
         )
     standard_deviations = [
         math.sqrt(max(float(covariance_daily[index][index]), 0.0)) for index in range(width)
@@ -401,18 +563,28 @@ def correlation_from_covariance(
         )
     correlation = [[0.0] * width for _ in range(width)]
     for row_index in range(width):
-        for column_index in range(width):
+        correlation[row_index][row_index] = 1.0
+        for column_index in range(row_index + 1, width):
             value = covariance_daily[row_index][column_index] / (
                 standard_deviations[row_index] * standard_deviations[column_index]
             )
+            if value > 1.0 + 1e-12 or value < -1.0 - 1e-12:
+                return unavailable(
+                    ReasonCode.INVALID_INPUT,
+                    "Covariance implies a correlation outside [-1, 1].",
+                    affected_asset_ids=[asset_ids[row_index], asset_ids[column_index]],
+                    required={"correlation_range": [-1, 1]},
+                    observed={"materially_out_of_range": True},
+                )
             if value > 1.0 and value - 1.0 <= 1e-12:
                 value = 1.0
             elif value < -1.0 and -1.0 - value <= 1e-12:
                 value = -1.0
             correlation[row_index][column_index] = value
-    return {
+            correlation[column_index][row_index] = value
+    return enforce_finite_result({
         "status": Status.OK.value,
         "asset_ids": list(asset_ids),
         "correlation": correlation,
         "quality_flags": [],
-    }
+    }, affected_asset_ids=asset_ids)

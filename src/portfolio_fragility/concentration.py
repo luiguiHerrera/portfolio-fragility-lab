@@ -6,7 +6,7 @@ from collections.abc import Iterable, Sequence
 from typing import Any
 
 from .models import Status
-from .validation import neumaier_sum, normalize_weights, validate_weight_vector
+from .validation import enforce_finite_result, neumaier_sum, normalize_weights, validate_weight_vector
 
 
 def concentration_metrics(
@@ -32,7 +32,7 @@ def concentration_metrics(
             for n in sorted(set(top_n))
             if n > 0
         }
-    return result
+    return enforce_finite_result(result, affected_asset_ids=asset_ids)
 
 
 def concentration_from_holdings(

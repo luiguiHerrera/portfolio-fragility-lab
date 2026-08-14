@@ -8,7 +8,7 @@ from datetime import date
 from typing import Any
 
 from .models import ReasonCode, RecoveryStatus, Status
-from .validation import neumaier_sum, unavailable, validate_weight_vector
+from .validation import enforce_finite_result, neumaier_sum, unavailable, validate_weight_vector
 
 TROUGH_ABSOLUTE_TOLERANCE = 1e-12
 PEAK_RELATIVE_TOLERANCE = 1e-12
@@ -147,7 +147,7 @@ def drawdown_analysis(dates: Sequence[str], wealth: Sequence[float]) -> dict[str
             parsed_dates[-1] - parsed_dates[trough_index]
         ).days
         result["duration_so_far_observations"] = len(wealth) - 1 - trough_index
-    return result
+    return enforce_finite_result(result)
 
 
 def static_share_path(
@@ -210,6 +210,14 @@ def static_share_path(
         neumaier_sum(quantity * value for quantity, value in zip(quantities, row, strict=True))
         for row in values
     ]
+    if any(not math.isfinite(value) or value <= 0 for value in quantities + wealth):
+        return unavailable(
+            ReasonCode.INVALID_INPUT,
+            "Static-share arithmetic produced a non-finite or non-positive value.",
+            affected_asset_ids=asset_ids,
+            required={"path_values": "finite numbers > 0"},
+            observed={"arithmetic_overflow_or_underflow": True},
+        )
     period_returns = [wealth[index] / wealth[index - 1] - 1.0 for index in range(1, len(wealth))]
     result: dict[str, Any] = {
         "status": Status.OK.value,
@@ -229,4 +237,4 @@ def static_share_path(
             }
         )
     result["quality_flags"] = []
-    return result
+    return enforce_finite_result(result, affected_asset_ids=asset_ids)

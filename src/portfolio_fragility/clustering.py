@@ -7,7 +7,13 @@ from collections.abc import Sequence
 from typing import Any
 
 from .models import QualityFlag, ReasonCode, Status, ordered_quality_flags
-from .validation import neumaier_sum, unavailable, validate_square_matrix, validate_weight_vector
+from .validation import (
+    enforce_finite_result,
+    neumaier_sum,
+    unavailable,
+    validate_square_matrix,
+    validate_weight_vector,
+)
 
 CORRELATION_THRESHOLD = 0.70
 DISTANCE_THRESHOLD = math.sqrt(0.15)
@@ -75,6 +81,13 @@ def behaviour_clusters(
     def complete_distance(left: tuple[str, ...], right: tuple[str, ...]) -> float:
         return max(pair_distance(a, b) for a in left for b in right)
 
+    def meets_merge_threshold(left: tuple[str, ...], right: tuple[str, ...]) -> bool:
+        return all(
+            correlation[index[a]][index[b]] >= CORRELATION_THRESHOLD
+            for a in left
+            for b in right
+        )
+
     clusters: list[tuple[str, ...]] = [(asset_id,) for asset_id in asset_ids]
     while True:
         candidates: list[tuple[float, tuple[str, ...], tuple[str, ...], int, int]] = []
@@ -82,7 +95,7 @@ def behaviour_clusters(
             for right_index in range(left_index + 1, len(clusters)):
                 left, right = clusters[left_index], clusters[right_index]
                 distance = complete_distance(left, right)
-                if distance <= DISTANCE_THRESHOLD + 1e-15:
+                if meets_merge_threshold(left, right):
                     candidates.append((distance, left, right, left_index, right_index))
         if not candidates:
             break
@@ -113,11 +126,11 @@ def behaviour_clusters(
         for position, (cluster, capital_weight) in enumerate(weighted_clusters, start=1)
     ]
     flags = {QualityFlag.LOW_SAMPLE} if 60 <= observation_count <= 251 else set()
-    return {
+    return enforce_finite_result({
         "status": Status.OK.value,
         "holding_count": len(asset_ids),
         "cluster_count": len(output_clusters),
         "largest_cluster_capital_share": output_clusters[0]["capital_weight"],
         "clusters": output_clusters,
         "quality_flags": ordered_quality_flags(flags),
-    }
+    }, affected_asset_ids=asset_ids)

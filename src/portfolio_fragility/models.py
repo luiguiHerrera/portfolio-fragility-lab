@@ -76,6 +76,13 @@ class AssetSeries:
 
 
 @dataclass(frozen=True, slots=True)
+class SeriesBinding:
+    requested_asset_id: str
+    series: AssetSeries
+    proxy_asset_id: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class FxSeries:
     reporting_currency: str
     local_currency: str

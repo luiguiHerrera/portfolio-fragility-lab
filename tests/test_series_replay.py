@@ -99,13 +99,12 @@ class SeriesAndReplayTests(unittest.TestCase):
         )
         self.assertEqual(align_asset_series([total], "usd")["reason_code"], "INVALID_INPUT")
 
-    def test_all_historical_registry_windows_replay(self):
+    def test_all_frozen_historical_registry_windows_replay(self):
         for episode_id in (
             "DOTCOM_TECH_UNWIND",
             "GFC_HOUSING_CREDIT",
             "COVID_CRASH",
             "INFLATION_RATES_2022",
-            "2022_EQUITY_DRAWDOWN_DIAGNOSTIC",
         ):
             window = HISTORICAL_EPISODES[episode_id]
             start, end = date.fromisoformat(window["start"]), date.fromisoformat(window["end"])
@@ -127,6 +126,11 @@ class SeriesAndReplayTests(unittest.TestCase):
             self.assertEqual(result["semantics"], "HISTORICAL_REPLAY")
             self.assertEqual(result["units"]["wealth"], "per_initial_portfolio_unit")
             self.assertEqual(result["provenance"]["assets"][0]["source"], "SYNTHETIC")
+        self.assertEqual(len(HISTORICAL_EPISODES), 4)
+        self.assertEqual(
+            HISTORICAL_EPISODES["INFLATION_RATES_2022"]["diagnostic_subwindow"]["end"],
+            "2022-10-12",
+        )
 
     def test_replay_rejects_gap_incomplete_history_and_mixed_basis(self):
         episode_id = "COVID_CRASH"

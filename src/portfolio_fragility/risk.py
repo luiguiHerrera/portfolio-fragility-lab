@@ -9,6 +9,7 @@ from typing import Any
 from .models import ReasonCode, Status
 from .validation import (
     compensated_dot,
+    enforce_finite_result,
     neumaier_sum,
     unavailable,
     validate_square_matrix,
@@ -91,7 +92,7 @@ def portfolio_risk(
         )
         / volatility
     )
-    return {
+    return enforce_finite_result({
         "status": Status.OK.value,
         "covariance_times_weights": covariance_times_weights,
         "portfolio_variance": variance,
@@ -101,7 +102,7 @@ def portfolio_risk(
         "percentage_contribution": percentage,
         "diversification_ratio": diversification_ratio,
         "quality_flags": [],
-    }
+    }, affected_asset_ids=asset_ids)
 
 
 def euler_errors(result: dict[str, Any]) -> tuple[float, float]:

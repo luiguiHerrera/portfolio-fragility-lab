@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import replace
+from copy import deepcopy
 from datetime import date, timedelta
 from typing import Any
 
@@ -14,11 +14,12 @@ from .models import (
     ProxyConsent,
     QualityFlag,
     ReasonCode,
+    SeriesBinding,
     Status,
     ordered_quality_flags,
 )
-from .statistics import align_asset_series
-from .validation import normalize_weights, unavailable
+from .statistics import align_series_bindings
+from .validation import enforce_finite_result, normalize_weights, unavailable
 
 SCENARIO_REGISTRY_VERSION = "pfl-scenario-registry/0.1.0"
 
@@ -42,12 +43,11 @@ HISTORICAL_EPISODES: dict[str, dict[str, Any]] = {
         "start": "2022-01-03",
         "end": "2022-12-30",
         "window_type": "FIXED_CALENDAR_REGIME",
-    },
-    "2022_EQUITY_DRAWDOWN_DIAGNOSTIC": {
-        "start": "2022-01-03",
-        "end": "2022-10-12",
-        "window_type": "DIAGNOSTIC_SUBWINDOW",
-        "parent_episode_id": "INFLATION_RATES_2022",
+        "diagnostic_subwindow": {
+            "start": "2022-01-03",
+            "end": "2022-10-12",
+            "basis": "S&P 500 price peak to trough",
+        },
     },
 }
 
@@ -55,26 +55,78 @@ HISTORICAL_EPISODES: dict[str, dict[str, Any]] = {
 def historical_episode_registry() -> dict[str, Any]:
     return {
         "registry_version": SCENARIO_REGISTRY_VERSION,
-        "episodes": {episode_id: dict(window) for episode_id, window in HISTORICAL_EPISODES.items()},
+        "episodes": deepcopy(HISTORICAL_EPISODES),
     }
 
 
-def _proxy_for(
-    asset_id: str,
+def historical_asset_availability(
+    positive_weight_asset_ids: list[str],
+    asset_inception_dates: dict[str, str],
     episode_id: str,
-    requested_start: date,
-    requested_end: date,
-    consents: tuple[ProxyConsent, ...],
-) -> ProxyConsent | None:
-    matches = [
-        consent
-        for consent in consents
-        if consent.asset_id == asset_id
-        and consent.episode_id == episode_id
-        and consent.session_only
-        and consent.affected_dates == (requested_start, requested_end)
-    ]
-    return matches[0] if len(matches) == 1 else None
+    *,
+    proxy_opt_in: bool,
+) -> dict[str, Any]:
+    window = HISTORICAL_EPISODES.get(episode_id)
+    if window is None:
+        return unavailable(
+            ReasonCode.INVALID_INPUT,
+            f"Unknown historical episode {episode_id}.",
+            required={"episode_id": sorted(HISTORICAL_EPISODES)},
+            observed={"episode_id": episode_id},
+        )
+    try:
+        requested_start = date.fromisoformat(window["start"])
+        inception_dates = {
+            asset_id: date.fromisoformat(asset_inception_dates[asset_id])
+            for asset_id in positive_weight_asset_ids
+        }
+    except (KeyError, TypeError, ValueError):
+        return unavailable(
+            ReasonCode.INVALID_INPUT,
+            "Every positive-weight asset requires a valid inception date.",
+            affected_asset_ids=positive_weight_asset_ids,
+            required={"inception_date": "YYYY-MM-DD"},
+            observed={"inception_dates": asset_inception_dates},
+        )
+    unavailable_assets = sorted(
+        asset_id
+        for asset_id, inception_date in inception_dates.items()
+        if inception_date > requested_start
+    )
+    if unavailable_assets and proxy_opt_in:
+        return unavailable(
+            ReasonCode.INVALID_INPUT,
+            "Proxy opt-in alone is insufficient without an explicit identity mapping and metadata.",
+            affected_asset_ids=unavailable_assets,
+            required={
+                "proxy_asset_id": "present and distinct",
+                "requested_asset_id": "present",
+                "episode_context": episode_id,
+                "proxy_metadata": "complete",
+            },
+            observed={"proxy_opt_in": True, "proxy_metadata": False},
+        )
+    if unavailable_assets:
+        asset_id = unavailable_assets[0]
+        return unavailable(
+            ReasonCode.ASSET_NOT_EXIST,
+            f"{asset_id} did not exist during {episode_id}; no proxy was authorized.",
+            affected_asset_ids=unavailable_assets,
+            required={
+                "coverage_start": window["start"],
+                "coverage_end": window["end"],
+                "proxy_rule": "EXPLICIT_USER_OPT_IN",
+            },
+            observed={
+                "inception_date": asset_inception_dates[asset_id],
+                "proxy_opt_in": False,
+            },
+        )
+    return {
+        "status": Status.OK.value,
+        "asset_ids": sorted(positive_weight_asset_ids),
+        "quality_flags": [],
+    }
 
 
 def historical_replay(
@@ -102,36 +154,78 @@ def historical_replay(
     if normalized["status"] != Status.OK.value:
         return normalized
     holding_by_id = {holding.asset_id: holding for holding in portfolio.holdings}
-    resolved_series: list[AssetSeries] = []
+    resolved_bindings: list[SeriesBinding] = []
     proxy_metadata: list[dict[str, Any]] = []
     flags: set[QualityFlag] = set()
+
+    active_consents = [
+        consent
+        for consent in proxy_consents
+        if consent.episode_id == episode_id
+        and consent.affected_dates == (requested_start, requested_end)
+    ]
+    unknown_consent_assets = sorted(
+        {consent.asset_id for consent in active_consents} - set(normalized["asset_ids"])
+    )
+    if unknown_consent_assets:
+        return unavailable(
+            ReasonCode.INVALID_INPUT,
+            "Proxy consent refers to an asset outside the requested portfolio.",
+            affected_asset_ids=unknown_consent_assets,
+            required={"requested_asset_ids": normalized["asset_ids"]},
+            observed={"consent_asset_ids": unknown_consent_assets},
+        )
 
     for asset_id in normalized["asset_ids"]:
         holding = holding_by_id[asset_id]
         source_series = series_by_asset.get(asset_id)
-        if source_series is None:
+        if source_series is not None and source_series.asset_id != asset_id:
             return unavailable(
-                ReasonCode.MISSING_EPISODE_COVERAGE,
-                f"No supplied series covers {asset_id} for {episode_id}.",
+                ReasonCode.INVALID_INPUT,
+                "Supplied historical series identity does not match the requested asset.",
                 affected_asset_ids=[asset_id],
-                required={"coverage_start": window["start"], "coverage_end": window["end"]},
-                observed={"series_supplied": False},
+                required={"requested_asset_id": asset_id, "series_asset_id": asset_id},
+                observed={"series_asset_id": source_series.asset_id},
             )
         did_not_exist = (
-            source_series.coverage.inception_date is not None
+            source_series is not None
+            and source_series.coverage.inception_date is not None
             and source_series.coverage.inception_date > requested_start
         )
-        if did_not_exist:
-            consent = _proxy_for(
-                asset_id, episode_id, requested_start, requested_end, proxy_consents
-            )
-            proxy = series_by_asset.get(consent.proxy_asset_id) if consent is not None else None
-            if consent is None or proxy is None:
+        requires_proxy = source_series is None or did_not_exist
+        if requires_proxy:
+            matches = [
+                consent
+                for consent in active_consents
+                if consent.asset_id == asset_id and consent.session_only
+            ]
+            if len(matches) > 1:
+                return unavailable(
+                    ReasonCode.INVALID_INPUT,
+                    "Multiple active proxy consents exist for one requested asset and episode.",
+                    affected_asset_ids=[asset_id],
+                    required={"active_proxy_consents_maximum": 1},
+                    observed={"active_proxy_consents": len(matches)},
+                )
+            consent = matches[0] if matches else None
+            if consent is None:
                 observed_inception = (
                     source_series.coverage.inception_date.isoformat()
                     if source_series is not None and source_series.coverage.inception_date
                     else None
                 )
+                if source_series is None:
+                    return unavailable(
+                        ReasonCode.MISSING_EPISODE_COVERAGE,
+                        f"No identity-bound series or authorized proxy covers {asset_id} for {episode_id}.",
+                        affected_asset_ids=[asset_id],
+                        required={
+                            "coverage_start": window["start"],
+                            "coverage_end": window["end"],
+                            "proxy_rule": "EXPLICIT_USER_OPT_IN",
+                        },
+                        observed={"series_supplied": False, "proxy_opt_in": False},
+                    )
                 return unavailable(
                     ReasonCode.ASSET_NOT_EXIST,
                     f"{asset_id} did not exist during {episode_id}; no proxy was authorized.",
@@ -146,7 +240,50 @@ def historical_replay(
                         "proxy_opt_in": consent is not None,
                     },
                 )
-            source_series = replace(proxy, asset_id=asset_id)
+            required_text = (
+                consent.proxy_asset_id,
+                consent.proxy_name,
+                consent.source,
+                consent.mapping_rationale,
+                consent.visible_limitation,
+            )
+            if (
+                consent.proxy_asset_id == asset_id
+                or any(not isinstance(value, str) or not value.strip() for value in required_text)
+            ):
+                return unavailable(
+                    ReasonCode.INVALID_INPUT,
+                    "Proxy consent identity and visible metadata must be complete and explicit.",
+                    affected_asset_ids=[asset_id],
+                    required={
+                        "requested_asset_id": "present",
+                        "proxy_asset_id": "present and distinct",
+                        "episode_context": episode_id,
+                        "proxy_metadata": "non-empty",
+                    },
+                    observed={"proxy_asset_id": consent.proxy_asset_id},
+                )
+            proxy = series_by_asset.get(consent.proxy_asset_id)
+            if proxy is None:
+                return unavailable(
+                    ReasonCode.MISSING_EPISODE_COVERAGE,
+                    "The explicitly authorized proxy series was not supplied.",
+                    affected_asset_ids=[asset_id],
+                    required={"proxy_asset_id": consent.proxy_asset_id},
+                    observed={"proxy_series_supplied": False},
+                )
+            if proxy.asset_id != consent.proxy_asset_id:
+                return unavailable(
+                    ReasonCode.INVALID_INPUT,
+                    "Supplied proxy series identity does not match the authorized proxy.",
+                    affected_asset_ids=[asset_id],
+                    required={"proxy_asset_id": consent.proxy_asset_id},
+                    observed={"proxy_series_asset_id": proxy.asset_id},
+                )
+            source_series = proxy
+            resolved_bindings.append(
+                SeriesBinding(asset_id, source_series, proxy_asset_id=consent.proxy_asset_id)
+            )
             flags.add(QualityFlag.USES_PROXY)
             proxy_metadata.append(
                 {
@@ -162,8 +299,11 @@ def historical_replay(
                     "consent_scope": "SESSION_ONLY_PER_ASSET_EPISODE_MAPPING",
                 }
             )
+        else:
+            assert source_series is not None
+            resolved_bindings.append(SeriesBinding(asset_id, source_series))
         assert source_series is not None
-        if source_series.currency != holding.native_currency:
+        if not requires_proxy and source_series.currency != holding.native_currency:
             return unavailable(
                 ReasonCode.INVALID_INPUT,
                 f"Declared and supplied native currency differ for {asset_id}.",
@@ -171,7 +311,7 @@ def historical_replay(
                 required={"native_currency": holding.native_currency},
                 observed={"native_currency": source_series.currency},
             )
-        if source_series.return_basis != holding.return_basis:
+        if not requires_proxy and source_series.return_basis != holding.return_basis:
             return unavailable(
                 ReasonCode.INVALID_INPUT,
                 f"Declared and supplied return basis differ for {asset_id}.",
@@ -179,10 +319,9 @@ def historical_replay(
                 required={"return_basis": holding.return_basis.value},
                 observed={"return_basis": source_series.return_basis.value},
             )
-        resolved_series.append(source_series)
 
-    aligned = align_asset_series(
-        resolved_series,
+    aligned = align_series_bindings(
+        resolved_bindings,
         portfolio.reporting_currency,
         fx_series=fx_series,
         price_only_opt_in_asset_ids=price_only_opt_in_asset_ids,
@@ -275,7 +414,7 @@ def historical_replay(
     drawdown = drawdown_analysis(selected_dates, path["wealth"])
     if drawdown["status"] != Status.OK.value:
         return drawdown
-    return {
+    return enforce_finite_result({
         "status": Status.OK.value,
         "semantics": "HISTORICAL_REPLAY",
         "scenario_registry_version": SCENARIO_REGISTRY_VERSION,
@@ -303,4 +442,4 @@ def historical_replay(
         "provenance": aligned["provenance"],
         "proxy_metadata": proxy_metadata,
         "quality_flags": ordered_quality_flags(flags),
-    }
+    }, affected_asset_ids=normalized["asset_ids"])

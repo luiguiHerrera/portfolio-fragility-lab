@@ -8,7 +8,13 @@ from typing import Any
 from .concentration import concentration_metrics
 from .models import ReasonCode, Status
 from .risk import portfolio_risk
-from .validation import WEIGHT_TOLERANCE, neumaier_sum, unavailable, validate_weight_vector
+from .validation import (
+    WEIGHT_TOLERANCE,
+    enforce_finite_result,
+    neumaier_sum,
+    unavailable,
+    validate_weight_vector,
+)
 
 
 def _finish_weights(weights: list[float]) -> list[float]:
@@ -41,9 +47,13 @@ def remove_holding(
             required={"asset_id": list(asset_ids)},
             observed={"asset_id": asset_id},
         )
-    selected = asset_ids.index(asset_id)
+    selected = list(asset_ids).index(asset_id)
     old_weight = normalized_weights[selected]
-    if old_weight >= 1.0 - WEIGHT_TOLERANCE:
+    other_positive = any(
+        index != selected and weight > 0
+        for index, weight in enumerate(normalized_weights)
+    )
+    if not other_positive:
         return unavailable(
             ReasonCode.INVALID_COUNTERFACTUAL,
             "A sole holding cannot be removed without another explicit holding.",
@@ -51,16 +61,19 @@ def remove_holding(
             required={"other_positive_holding": True},
             observed={"selected_weight": old_weight},
         )
+    other_total = neumaier_sum(
+        weight for index, weight in enumerate(normalized_weights) if index != selected
+    )
     weights = [
-        0.0 if index == selected else weight / (1.0 - old_weight)
+        0.0 if index == selected else weight / other_total
         for index, weight in enumerate(normalized_weights)
     ]
-    return {
+    return enforce_finite_result({
         "status": Status.OK.value,
         "asset_ids": list(asset_ids),
         "normalized_weights": _finish_weights(weights),
         "quality_flags": [],
-    }
+    }, affected_asset_ids=asset_ids)
 
 
 def change_holding(
@@ -79,7 +92,12 @@ def change_holding(
             required={"weights_sum": 1},
             observed={"weights": list(normalized_weights)},
         )
-    if asset_id not in asset_ids or not 0 <= target_normalized_weight <= 1:
+    if (
+        asset_id not in asset_ids
+        or isinstance(target_normalized_weight, bool)
+        or not isinstance(target_normalized_weight, (int, float))
+        or not 0 <= target_normalized_weight <= 1
+    ):
         return unavailable(
             ReasonCode.INVALID_COUNTERFACTUAL,
             "The holding must exist and its target normalized weight must lie in [0, 1].",
@@ -87,9 +105,13 @@ def change_holding(
             required={"target_normalized_weight_range": [0, 1]},
             observed={"target_normalized_weight": target_normalized_weight},
         )
-    selected = asset_ids.index(asset_id)
+    selected = list(asset_ids).index(asset_id)
     old_weight = normalized_weights[selected]
-    if old_weight >= 1.0 - WEIGHT_TOLERANCE and target_normalized_weight < 1.0:
+    other_positive = any(
+        index != selected and weight > 0
+        for index, weight in enumerate(normalized_weights)
+    )
+    if not other_positive and target_normalized_weight < 1.0:
         return unavailable(
             ReasonCode.INVALID_COUNTERFACTUAL,
             "A sole holding cannot be reduced without another explicit holding.",
@@ -97,20 +119,23 @@ def change_holding(
             required={"other_positive_holding": True},
             observed={"selected_weight": old_weight},
         )
-    if old_weight >= 1.0 - WEIGHT_TOLERANCE:
+    if not other_positive:
         weights = list(normalized_weights)
     else:
-        scale = (1.0 - target_normalized_weight) / (1.0 - old_weight)
+        other_total = neumaier_sum(
+            weight for index, weight in enumerate(normalized_weights) if index != selected
+        )
+        scale = (1.0 - target_normalized_weight) / other_total
         weights = [
             target_normalized_weight if index == selected else weight * scale
             for index, weight in enumerate(normalized_weights)
         ]
-    return {
+    return enforce_finite_result({
         "status": Status.OK.value,
         "asset_ids": list(asset_ids),
         "normalized_weights": _finish_weights(weights),
         "quality_flags": [],
-    }
+    }, affected_asset_ids=asset_ids)
 
 
 def counterfactual_analysis(
@@ -121,6 +146,7 @@ def counterfactual_analysis(
     remove_asset_id: str | None = None,
     change_asset_id: str | None = None,
     target_normalized_weight: float | None = None,
+    cluster_membership: Sequence[Sequence[str]] | None = None,
 ) -> dict[str, Any]:
     if (remove_asset_id is None) == (change_asset_id is None):
         return unavailable(
@@ -130,6 +156,22 @@ def counterfactual_analysis(
             required={"operation_count": 1},
             observed={"operation_count": int(remove_asset_id is not None) + int(change_asset_id is not None)},
         )
+    canonical_clusters: list[list[str]] | None = None
+    if cluster_membership is not None:
+        canonical_clusters = [list(cluster) for cluster in cluster_membership]
+        flattened = [asset_id for cluster in canonical_clusters for asset_id in cluster]
+        if (
+            any(cluster != sorted(cluster) or not cluster for cluster in canonical_clusters)
+            or sorted(flattened) != list(asset_ids)
+            or len(flattened) != len(set(flattened))
+        ):
+            return unavailable(
+                ReasonCode.INVALID_INPUT,
+                "Cluster membership must be a canonical partition of the portfolio assets.",
+                affected_asset_ids=asset_ids,
+                required={"cluster_membership": "canonical asset partition"},
+                observed={"cluster_membership": canonical_clusters},
+            )
     changed = (
         remove_holding(asset_ids, baseline_weights, remove_asset_id)
         if remove_asset_id is not None
@@ -156,7 +198,7 @@ def counterfactual_analysis(
         name: changed_concentration[name] - baseline_concentration[name] for name in metric_names
     }
     deltas.update({name: changed_risk[name] - baseline_risk[name] for name in risk_names})
-    return {
+    return enforce_finite_result({
         "status": Status.OK.value,
         "baseline_weights": list(baseline_weights),
         "counterfactual_weights": changed["normalized_weights"],
@@ -164,5 +206,7 @@ def counterfactual_analysis(
         "counterfactual": {**{name: changed_concentration[name] for name in metric_names}, **{name: changed_risk[name] for name in risk_names}},
         "deltas": deltas,
         "covariance_unchanged": True,
+        "cluster_membership_unchanged": canonical_clusters is not None,
+        "cluster_membership": canonical_clusters,
         "quality_flags": [],
-    }
+    }, affected_asset_ids=asset_ids)
