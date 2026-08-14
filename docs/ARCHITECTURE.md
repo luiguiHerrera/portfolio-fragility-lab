@@ -11,6 +11,9 @@ Canonical contracts and frozen fixtures (this repository)
 Python quantitative reference package
                          |
                          v
+Local product surface (Python API, CLI, CSV/JSON, notebooks)
+                         |
+                         v
 Language-neutral conformance run
                          |
                          v
@@ -26,6 +29,12 @@ The existing website remains a separate consumer. Website routing, presentation,
 The engine accepts validated portfolio input, an explicit reporting currency, versioned methodology/scenario identifiers, supplied market/FX series with provenance, and session-scoped proxy or price-only consent. It returns structured available or `UNAVAILABLE` results plus assumptions, coverage, dates, units, return basis, currency, quality flags, and proxy metadata.
 
 The engine owns formulas, status propagation, cluster membership/order, and first-insight facts. A UI may translate approved labels but must not independently rank findings, infer proxies or currency, alter scenario vectors, calculate substitute values, or blend historical and hypothetical results.
+
+## Local product boundary
+
+`inputs.py` snapshots strict local CSV, JSON, and plain Python records into the accepted exact engine value types. Unsupported columns and inconsistent identity, currency, basis, source, or provenance fail before calculation. DataFrames are converted by callers to plain records; pandas is not a dependency.
+
+`api.py` orchestrates only existing normative kernels. It does not retain caller-owned identity-bearing objects or introduce substitute formulas. `AnalysisResult` stores a canonical strict-JSON snapshot and returns a new allocation from every property, preventing post-boundary caller mutation. `cli.py` formats the same public results and has no network or persistence behavior.
 
 ## Data and privacy boundaries
 
@@ -45,6 +54,6 @@ The canonical contract is [../fixtures/contracts/pfl-conformance-fixture-contrac
 
 ## Current implementation state
 
-The importable package under `src/portfolio_fragility` implements deterministic validation, alignment, concentration, sample statistics, portfolio risk, observable-behaviour clustering, static-share paths, drawdown, supplied-series historical replay, hypothetical stress machinery, counterfactuals, and canonical conformance execution.
+The importable package under `src/portfolio_fragility` implements deterministic validation, alignment, concentration, sample statistics, portfolio risk, observable-behaviour clustering, static-share paths, drawdown, supplied-series historical replay, hypothetical stress machinery, counterfactuals, canonical conformance execution, strict local loaders, the public orchestration API, and the `pfl` CLI.
 
-There is no UI, persistence layer, network code, or production data adapter. The existing website remains a separate future conformance consumer.
+There is no GUI, web server, persistence layer, network code, or production data adapter. The existing website remains a separate conformance consumer.

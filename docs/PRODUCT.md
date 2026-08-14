@@ -8,19 +8,26 @@
 
 PFL helps a user discover one defensible portfolio fragility that position count or allocation labels can hide. It is educational analysis, not personalized advice, a forecast, or a recommendation.
 
-The successful path provides a visible first insight within 60 seconds, targeting 20–30 seconds, without login, broker connection, API key, absolute portfolio value, or methodology choices.
+The local Python product provides a visible first insight without login, broker connection, API key, absolute portfolio value, remote service, or methodology choices.
 
 ## Input contract
 
-The minimum input is a static, long-only list of stable instrument identifiers and non-negative relative weights. At least one weight must be positive. The entry paths are:
+The minimum input is a static, long-only list of stable instrument identifiers and non-negative relative weights. At least one weight must be positive. The supported entry paths are:
 
-1. one-click approved synthetic example;
-2. forgiving ticker-and-weight paste with inline review; and
-3. editable manual rows as fallback.
+1. a Python asset-to-weight mapping or structured list of records;
+2. a strict local CSV file;
+3. a strict local JSON file; and
+4. bundled deterministic examples and notebooks.
 
-Omitted weights may be treated as equal only after an explicit user choice. Non-unit totals may be normalized only with a visible notice. Identity, currency, cash, and proxies are never guessed. Reporting currency is an explicit engine input before any return-derived analysis.
+Weights are never silently omitted or made equal. Non-unit totals are normalized with a visible notice. Identity, currency, cash, and proxies are never guessed. Reporting currency is an explicit input before any return-derived analysis. History rows explicitly declare `asset`, `date`, `value`, `currency`, `return_basis`, `source`, and `provenance`.
 
-Shorts, derivatives, leverage, liabilities, CSV mapping, account data, cost basis, tax, goals, horizon, optimization, and broker connectivity are outside v0.1.
+Shorts, derivatives, leverage, liabilities, ambiguous CSV column mapping, account data, cost basis, tax, goals, horizon, optimization, broker connectivity, live data, and DataFrame-native ingestion are outside v0.1.
+
+## Public product surfaces
+
+The primary interface is the root Python API: `analyze`, `replay`, `stress`, and `validate`. Each returns an immutable `AnalysisResult` with strict JSON serialization. The `pfl` CLI offers equivalent operations plus bundled-example discovery; JSON requests are semantically equivalent to the corresponding Python calls.
+
+The result schema `pfl-result/0.1.0` exposes stable portfolio, concentration, risk, clusters, drawdown, replay, stress, counterfactuals, and availability sections. A section that was not requested or lacks data remains explicit rather than disappearing.
 
 ## First-insight contract
 

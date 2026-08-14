@@ -10,6 +10,8 @@
 
 This document is normative for v0.1. The companion [conformance contract](../fixtures/contracts/pfl-conformance-fixture-contract-v0.1.json) freezes language-neutral shapes, ordering, tolerances, and accepted test vectors.
 
+The local Python API and CLI are orchestration surfaces over this unchanged engine. Local CSV/JSON parsing, result schema `pfl-result/0.1.0`, human formatting, and notebook examples do not change formulas, windows, status propagation, tolerances, or frozen expected values. All return-derived calculations still enter through the canonical identity, basis, currency, provenance, and complete-case alignment boundary described below.
+
 ## 1. Portfolio, weights, currency, and returns
 
 v0.1 supports a static, long-only portfolio. Each holding has a stable `asset_id` and a finite raw weight `a_i >= 0`; at least one weight must be positive. Zero-weight rows remain available for diagnostics but are excluded from calculations. Shorts, derivatives, leverage, and liabilities are `UNAVAILABLE/UNSUPPORTED_PORTFOLIO`. Cash exists only when explicitly supplied as a holding.

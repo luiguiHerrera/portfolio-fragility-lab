@@ -27,14 +27,15 @@ Any expected-number change requires fixture review and a methodology-version ass
 
 ## Validation
 
-Documentation-only contract changes must pass:
+Product and engine changes must pass:
 
 ```text
 git diff --check
-JSON parsing for every tracked fixture/contract
-documentation-link/reference checks
-repository integrity checks
-review confirming that no implementation or production-data integration was added
+PYTHONPATH=src python -m unittest discover -s tests -v
+PYTHONPATH=src python -m portfolio_fragility.conformance fixtures/contracts/pfl-conformance-fixture-contract-v0.1.json
+python -m build --no-isolation
+isolated wheel install and installed `pfl`/Python smoke checks
+strict JSON parsing for fixtures, notebooks, and representative CLI results
 ```
 
-Project tooling and an OSS license require separate owner authorization.
+New runtime dependencies require justification and review. Keep examples deterministic and offline, notebooks limited to the permanent set, and public root exports intentional. An OSS license still requires separate owner authorization.

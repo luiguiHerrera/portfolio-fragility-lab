@@ -5,10 +5,16 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "portfolio-fragility"
 version = "0.1.0"
-description = "Deterministic Python reference engine for Portfolio Fragility Lab"
+description = "Deterministic local-first portfolio fragility analysis for Python"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = []
 
+[project.scripts]
+pfl = "portfolio_fragility.cli:main"
+
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+portfolio_fragility = ["example_data/*.csv", "example_data/*.json"]

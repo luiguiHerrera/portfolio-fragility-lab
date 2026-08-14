@@ -1,35 +1,16 @@
-"""Deterministic quantitative reference engine for Portfolio Fragility Lab."""
+"""Local-first Python product surface for Portfolio Fragility Lab."""
 
-from .models import (
-    AssetSeries,
-    CoverageMetadata,
-    FxSeries,
-    Observation,
-    PortfolioHolding,
-    PortfolioInput,
-    ProxyConsent,
-    QualityFlag,
-    ReasonCode,
-    RecoveryStatus,
-    ReturnBasis,
-    Status,
-    UnavailableResult,
-)
+from .api import analyze, replay, stress, validate
+from .inputs import PortfolioInputError
+from .result import AnalysisResult
 
 __all__ = [
-    "AssetSeries",
-    "CoverageMetadata",
-    "FxSeries",
-    "Observation",
-    "PortfolioHolding",
-    "PortfolioInput",
-    "ProxyConsent",
-    "QualityFlag",
-    "ReasonCode",
-    "RecoveryStatus",
-    "ReturnBasis",
-    "Status",
-    "UnavailableResult",
+    "AnalysisResult",
+    "PortfolioInputError",
+    "analyze",
+    "replay",
+    "stress",
+    "validate",
 ]
 
 __version__ = "0.1.0"
