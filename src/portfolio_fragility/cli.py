@@ -11,7 +11,18 @@ from typing import Any
 from .api import analyze, replay, stress, validate
 from .inputs import PortfolioInputError
 from .replay import HISTORICAL_EPISODES
-from .result import RESULT_SCHEMA_VERSION, AnalysisResult
+from .result import AnalysisResult, finish_result, result_payload
+
+
+class _CliArgumentError(ValueError):
+    def __init__(self, parser: argparse.ArgumentParser, message: str) -> None:
+        super().__init__(message)
+        self.parser = parser
+
+
+class _ArgumentParser(argparse.ArgumentParser):
+    def error(self, message: str) -> None:
+        raise _CliArgumentError(self, message)
 
 
 def _add_common(parser: argparse.ArgumentParser, *, history: bool = False) -> None:
@@ -39,7 +50,7 @@ def _add_common(parser: argparse.ArgumentParser, *, history: bool = False) -> No
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
+    parser = _ArgumentParser(
         prog="pfl",
         description="Deterministic local portfolio fragility analysis; never fetches data.",
     )
@@ -81,6 +92,10 @@ def _human(result: AnalysisResult) -> str:
     if portfolio["status"] == "OK":
         lines.append(
             f"Portfolio: {len(portfolio['asset_ids'])} assets in {portfolio['reporting_currency']}"
+        )
+    else:
+        lines.append(
+            f"Portfolio: UNAVAILABLE/{portfolio.get('reason_code')} — {portfolio.get('message')}"
         )
     if payload["operation"] == "validate" and "validation" in payload:
         validation = payload["validation"]
@@ -126,12 +141,24 @@ def _human(result: AnalysisResult) -> str:
     return "\n".join(lines)
 
 
-def _error_payload(error: PortfolioInputError) -> dict[str, Any]:
-    return {
-        "schema_version": RESULT_SCHEMA_VERSION,
-        "operation": "input",
-        **error.to_dict(),
-    }
+def _error_payload(operation: str, error: PortfolioInputError) -> dict[str, Any]:
+    payload = result_payload(operation, status="UNAVAILABLE")
+    section = operation if operation in {"replay", "stress"} else "portfolio"
+    payload[section] = error.to_dict()
+    return finish_result(payload).to_dict()
+
+
+def _json_requested(arguments: list[str]) -> bool:
+    return any(
+        argument == "--format=json"
+        or (argument == "--format" and index + 1 < len(arguments) and arguments[index + 1] == "json")
+        for index, argument in enumerate(arguments)
+    )
+
+
+def _requested_operation(arguments: list[str]) -> str:
+    commands = {"analyze", "stress", "replay", "validate", "examples"}
+    return arguments[0] if arguments and arguments[0] in commands else "input"
 
 
 def _example_payload() -> dict[str, Any]:
@@ -149,8 +176,29 @@ def _example_payload() -> dict[str, Any]:
 
 
 def main(argv: list[str] | None = None) -> int:
+    raw_arguments = list(sys.argv[1:] if argv is None else argv)
     parser = build_parser()
-    arguments = parser.parse_args(argv)
+    try:
+        arguments = parser.parse_args(raw_arguments)
+    except _CliArgumentError as error:
+        if _json_requested(raw_arguments):
+            failure = PortfolioInputError(
+                str(error),
+                required={"cli_arguments": "valid arguments for the requested operation"},
+                observed={"parse_error": str(error)},
+            )
+            print(
+                json.dumps(
+                    _error_payload(_requested_operation(raw_arguments), failure),
+                    allow_nan=False,
+                    indent=2,
+                    sort_keys=True,
+                )
+            )
+        else:
+            error.parser.print_usage(sys.stderr)
+            print(f"{error.parser.prog}: error: {error}", file=sys.stderr)
+        return 2
     if arguments.command == "examples":
         payload = _example_payload()
         if arguments.format == "json":
@@ -190,7 +238,14 @@ def main(argv: list[str] | None = None) -> int:
             )
     except PortfolioInputError as error:
         if arguments.format == "json":
-            print(json.dumps(_error_payload(error), allow_nan=False, indent=2, sort_keys=True))
+            print(
+                json.dumps(
+                    _error_payload(arguments.command, error),
+                    allow_nan=False,
+                    indent=2,
+                    sort_keys=True,
+                )
+            )
         else:
             print(f"pfl: error: {error}", file=sys.stderr)
         return 2

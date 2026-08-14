@@ -81,6 +81,10 @@ def _read_json(path: Path) -> Any:
             object_pairs_hook=_strict_object,
             parse_constant=_reject_constant,
         )
+    except UnicodeError as error:
+        raise PortfolioInputError(
+            f"Invalid UTF-8 text encoding in {path}: {error}."
+        ) from error
     except OSError as error:
         raise PortfolioInputError(f"Cannot read {path}: {error.strerror or error}") from error
     except json.JSONDecodeError as error:
@@ -94,12 +98,18 @@ def _reject_constant(value: str) -> None:
 def _read_csv(path: Path) -> list[dict[str, str]]:
     try:
         with path.open("r", encoding="utf-8-sig", newline="") as handle:
-            reader = csv.DictReader(handle)
+            reader = csv.DictReader(handle, strict=True)
             if reader.fieldnames is None:
                 raise PortfolioInputError(f"CSV {path} has no header row.")
             if len(reader.fieldnames) != len(set(reader.fieldnames)):
                 raise PortfolioInputError(f"CSV {path} contains duplicate column names.")
             return [dict(row) for row in reader]
+    except UnicodeError as error:
+        raise PortfolioInputError(
+            f"Invalid UTF-8 text encoding in {path}: {error}."
+        ) from error
+    except csv.Error as error:
+        raise PortfolioInputError(f"Malformed CSV in {path}: {error}.") from error
     except OSError as error:
         raise PortfolioInputError(f"Cannot read {path}: {error.strerror or error}") from error
 

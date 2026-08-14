@@ -148,7 +148,8 @@ class StrictJsonDuplicateTests(unittest.TestCase):
             self.assertEqual(code, 2)
             self.assertEqual(stderr.getvalue(), "")
             self.assertEqual(payload["status"], "UNAVAILABLE")
-            self.assertEqual(payload["reason_code"], "DUPLICATE_KEY")
+            section = "stress" if arguments[0] == "stress" else "portfolio"
+            self.assertEqual(payload[section]["reason_code"], "DUPLICATE_KEY")
 
 
 class ShockIdentifierCollisionTests(unittest.TestCase):
@@ -211,8 +212,8 @@ class ShockIdentifierCollisionTests(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertEqual(stderr.getvalue(), "")
         payload = json.loads(stdout.getvalue())
-        self.assertEqual(payload["reason_code"], "IDENTIFIER_COLLISION")
-        self.assertEqual(payload["observed"]["raw_identifiers"], ["A", " A "])
+        self.assertEqual(payload["stress"]["reason_code"], "IDENTIFIER_COLLISION")
+        self.assertEqual(payload["stress"]["observed"]["raw_identifiers"], ["A", " A "])
 
     def test_only_surrounding_whitespace_is_normalized(self):
         distinct = load_shocks(

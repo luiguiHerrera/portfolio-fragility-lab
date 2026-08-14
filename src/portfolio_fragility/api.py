@@ -8,13 +8,13 @@ from .clustering import behaviour_clusters
 from .concentration import concentration_metrics
 from .drawdown import drawdown_analysis, static_share_path
 from .inputs import PortfolioInputError, load_fx, load_history, load_portfolio, load_shocks
-from .models import PortfolioHolding, PortfolioInput, ReturnBasis, Status
+from .models import PortfolioHolding, PortfolioInput, ReasonCode, ReturnBasis, Status
 from .replay import historical_replay
 from .result import AnalysisResult, finish_result, result_payload, unavailable_section
 from .risk import portfolio_risk
 from .statistics import align_asset_series, correlation_from_covariance, sample_covariance, simple_returns
 from .stress import HYPOTHETICAL_DISCLOSURE, direct_stress
-from .validation import is_iso_4217, normalize_weights
+from .validation import is_iso_4217, normalize_weights, unavailable
 
 
 def _reporting_currency(snapshot: Any, supplied: str | None) -> str:
@@ -123,6 +123,17 @@ def _append_warnings(payload: dict[str, Any], *sections: dict[str, Any]) -> None
                 warnings.append(message)
 
 
+def _price_only_consent_error(value: Any) -> dict[str, Any] | None:
+    if type(value) in (tuple, list):
+        return None
+    return unavailable(
+        ReasonCode.INVALID_INPUT,
+        "Price-only consent must be supplied as a tuple or list of asset identifiers.",
+        required={"price_only_opt_in_asset_ids": "tuple or list of strings"},
+        observed={"container_type": type(value).__name__},
+    )
+
+
 def analyze(
     portfolio: Any,
     *,
@@ -135,6 +146,11 @@ def analyze(
     snapshot, currency, normalized = _normalized_portfolio(portfolio, reporting_currency)
     payload = _base("analyze", snapshot, currency, normalized)
     if normalized["status"] != "OK":
+        return finish_result(payload)
+    consent_error = _price_only_consent_error(price_only_opt_in_asset_ids)
+    if consent_error is not None:
+        for name in ("risk", "clusters", "drawdown"):
+            payload[name] = consent_error.copy()
         return finish_result(payload)
     if history is None:
         unavailable = _history_unavailable()
