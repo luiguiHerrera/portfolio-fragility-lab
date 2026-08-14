@@ -8,7 +8,7 @@
 Canonical contracts and frozen fixtures (this repository)
                          |
                          v
-Future Python quantitative reference
+Python quantitative reference package
                          |
                          v
 Language-neutral conformance run
@@ -17,13 +17,13 @@ Language-neutral conformance run
 Existing bilingual Luiguiherrera website implementation
 ```
 
-This repository owns quantitative semantics, version registries, typed result shapes, deterministic ordering/tolerances, and accepted conformance vectors. The future Python implementation proposes expected outputs; independent formula review freezes them. Every implementation consumes the same frozen JSON and must not regenerate its own expectations.
+This repository owns quantitative semantics, version registries, typed result shapes, deterministic ordering/tolerances, the Python reference implementation, and accepted conformance vectors. Every implementation consumes the same frozen JSON and must not regenerate its own expectations.
 
 The existing website remains a separate consumer. Website routing, presentation, bilingual copy, and deployment stay in its canonical repository. This repository does not authorize website mutation.
 
 ## Engine boundary
 
-The future engine accepts validated portfolio input, an explicit reporting currency, versioned methodology/scenario identifiers, market/FX series with provenance, and session-scoped proxy or price-only consent. It returns structured available or `UNAVAILABLE` results plus assumptions, coverage, dates, units, return basis, currency, quality flags, and proxy metadata.
+The engine accepts validated portfolio input, an explicit reporting currency, versioned methodology/scenario identifiers, supplied market/FX series with provenance, and session-scoped proxy or price-only consent. It returns structured available or `UNAVAILABLE` results plus assumptions, coverage, dates, units, return basis, currency, quality flags, and proxy metadata.
 
 The engine owns formulas, status propagation, cluster membership/order, and first-insight facts. A UI may translate approved labels but must not independently rank findings, infer proxies or currency, alter scenario vectors, calculate substitute values, or blend historical and hypothetical results.
 
@@ -45,4 +45,6 @@ The canonical contract is [../fixtures/contracts/pfl-conformance-fixture-contrac
 
 ## Current implementation state
 
-No quantitative engine, package API, UI, persistence layer, or production data adapter exists. Their implementation is outside this freeze.
+The importable package under `src/portfolio_fragility` implements deterministic validation, alignment, concentration, sample statistics, portfolio risk, observable-behaviour clustering, static-share paths, drawdown, supplied-series historical replay, hypothetical stress machinery, counterfactuals, and canonical conformance execution.
+
+There is no UI, persistence layer, network code, or production data adapter. The existing website remains a separate future conformance consumer.

@@ -2,7 +2,7 @@
 
 Portfolio Fragility Lab (PFL) is an educational, open-source tool for exposing concentration and diversification illusion in a submitted portfolio. It separates observed historical behaviour from constructed hypothetical stress and reports unavailable results instead of fabricating coverage.
 
-This repository is the future Python quantitative reference and the canonical home of the language-neutral conformance contract. No quantitative engine, user interface, or production market-data integration is implemented or authorized yet.
+This repository contains the normative Python quantitative reference and the canonical language-neutral conformance contract. It has no user interface, network layer, or production market-data integration.
 
 ## Frozen v0.1 contracts
 
@@ -31,4 +31,23 @@ The first market-data insight, when clustering is available, is: `N` holdings ma
 - [Contributing](CONTRIBUTING.md)
 - [Changelog](CHANGELOG.md)
 
-Development tooling and an OSS license remain unfrozen. No license is granted by this repository until the owner explicitly adds one.
+## Reference engine
+
+Python 3.11 or newer is required. The package has no runtime dependencies.
+
+Run the deterministic tests:
+
+```bash
+PYTHONPATH=src python -m unittest discover -s tests -v
+```
+
+Run the frozen canonical conformance cases:
+
+```bash
+PYTHONPATH=src python -m portfolio_fragility.conformance \
+  fixtures/contracts/pfl-conformance-fixture-contract-v0.1.json
+```
+
+The engine accepts supplied provider-independent series only. Conformance shock vectors are test vectors, not production presets.
+
+An OSS license remains unfrozen. No license is granted by this repository until the owner explicitly adds one.
