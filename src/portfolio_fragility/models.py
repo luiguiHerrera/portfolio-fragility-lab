@@ -76,13 +76,6 @@ class AssetSeries:
 
 
 @dataclass(frozen=True, slots=True)
-class SeriesBinding:
-    requested_asset_id: str
-    series: AssetSeries
-    proxy_asset_id: str | None = None
-
-
-@dataclass(frozen=True, slots=True)
 class FxSeries:
     reporting_currency: str
     local_currency: str
@@ -116,6 +109,8 @@ class ProxyConsent:
     affected_dates: tuple[date, date]
     visible_limitation: str
     session_only: bool = True
+    provenance: str = ""
+    return_basis: ReturnBasis | None = None
 
 
 @dataclass(frozen=True, slots=True)

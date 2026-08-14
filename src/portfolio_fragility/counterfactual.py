@@ -206,7 +206,7 @@ def counterfactual_analysis(
         "counterfactual": {**{name: changed_concentration[name] for name in metric_names}, **{name: changed_risk[name] for name in risk_names}},
         "deltas": deltas,
         "covariance_unchanged": True,
-        "cluster_membership_unchanged": canonical_clusters is not None,
+        "cluster_membership_unchanged": True,
         "cluster_membership": canonical_clusters,
         "quality_flags": [],
     }, affected_asset_ids=asset_ids)

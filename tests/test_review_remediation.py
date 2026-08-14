@@ -78,7 +78,16 @@ def portfolio(*asset_ids):
 
 
 def proxy_consent(
-    *, requested="A", proxy="B", episode=EPISODE_ID, name="Proxy B", source="Synthetic", rationale="Explicit test mapping", limitation="Not the requested asset."
+    *,
+    requested="A",
+    proxy="B",
+    episode=EPISODE_ID,
+    name="Proxy B",
+    source="SYNTHETIC",
+    provenance="REVIEW_REGRESSION",
+    basis=ReturnBasis.TOTAL_RETURN,
+    rationale="Explicit test mapping",
+    limitation="Not the requested asset.",
 ):
     return ProxyConsent(
         requested,
@@ -89,6 +98,8 @@ def proxy_consent(
         rationale,
         (START, END),
         limitation,
+        provenance=provenance,
+        return_basis=basis,
     )
 
 
@@ -149,6 +160,8 @@ class IdentityBindingRemediationTests(unittest.TestCase):
             "Explicit test mapping",
             (START + timedelta(days=1), END),
             "Not the requested asset.",
+            provenance="REVIEW_REGRESSION",
+            return_basis=ReturnBasis.TOTAL_RETURN,
         )
         expired_session = ProxyConsent(
             "A",
@@ -160,6 +173,8 @@ class IdentityBindingRemediationTests(unittest.TestCase):
             (START, END),
             "Not the requested asset.",
             session_only=False,
+            provenance="REVIEW_REGRESSION",
+            return_basis=ReturnBasis.TOTAL_RETURN,
         )
         for consent in (wrong_episode, wrong_dates, expired_session):
             with self.subTest(consent=consent):

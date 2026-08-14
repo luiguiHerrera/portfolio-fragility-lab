@@ -197,10 +197,12 @@ class SeriesAndReplayTests(unittest.TestCase):
             episode_id,
             "PROXY",
             "Test proxy",
-            "Synthetic fixture",
+            "SYNTHETIC",
             "Coverage-only conformance mapping",
             (start, end),
             "The proxy is not the submitted asset.",
+            provenance="TEST_ONLY",
+            return_basis=ReturnBasis.TOTAL_RETURN,
         )
         allowed = historical_replay(
             portfolio,

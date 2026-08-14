@@ -14,11 +14,15 @@ from .models import (
     ProxyConsent,
     QualityFlag,
     ReasonCode,
-    SeriesBinding,
     Status,
     ordered_quality_flags,
 )
-from .statistics import align_series_bindings
+from .statistics import (
+    _SeriesBinding,
+    _align_series_bindings,
+    _validate_series_binding,
+    _valid_proxy_consent_shape,
+)
 from .validation import enforce_finite_result, normalize_weights, unavailable
 
 SCENARIO_REGISTRY_VERSION = "pfl-scenario-registry/0.1.0"
@@ -154,10 +158,16 @@ def historical_replay(
     if normalized["status"] != Status.OK.value:
         return normalized
     holding_by_id = {holding.asset_id: holding for holding in portfolio.holdings}
-    resolved_bindings: list[SeriesBinding] = []
-    proxy_metadata: list[dict[str, Any]] = []
+    resolved_bindings: list[_SeriesBinding] = []
     flags: set[QualityFlag] = set()
 
+    if any(not _valid_proxy_consent_shape(consent) for consent in proxy_consents):
+        return unavailable(
+            ReasonCode.INVALID_INPUT,
+            "Proxy consent must contain complete typed identity, context, and provenance metadata.",
+            required={"proxy_consent": "complete canonical shape"},
+            observed={"malformed_proxy_consent": True},
+        )
     active_consents = [
         consent
         for consent in proxy_consents
@@ -179,14 +189,20 @@ def historical_replay(
     for asset_id in normalized["asset_ids"]:
         holding = holding_by_id[asset_id]
         source_series = series_by_asset.get(asset_id)
-        if source_series is not None and source_series.asset_id != asset_id:
+        if source_series is not None and not isinstance(source_series, AssetSeries):
             return unavailable(
                 ReasonCode.INVALID_INPUT,
-                "Supplied historical series identity does not match the requested asset.",
+                "Historical replay accepts only identity-bearing AssetSeries objects.",
                 affected_asset_ids=[asset_id],
-                required={"requested_asset_id": asset_id, "series_asset_id": asset_id},
-                observed={"series_asset_id": source_series.asset_id},
+                required={"series_type": "AssetSeries"},
+                observed={"malformed_series_object": True},
             )
+        if source_series is not None:
+            identity_error, _ = _validate_series_binding(
+                _SeriesBinding(asset_id, source_series)
+            )
+            if identity_error is not None:
+                return identity_error
         did_not_exist = (
             source_series is not None
             and source_series.coverage.inception_date is not None
@@ -240,29 +256,6 @@ def historical_replay(
                         "proxy_opt_in": consent is not None,
                     },
                 )
-            required_text = (
-                consent.proxy_asset_id,
-                consent.proxy_name,
-                consent.source,
-                consent.mapping_rationale,
-                consent.visible_limitation,
-            )
-            if (
-                consent.proxy_asset_id == asset_id
-                or any(not isinstance(value, str) or not value.strip() for value in required_text)
-            ):
-                return unavailable(
-                    ReasonCode.INVALID_INPUT,
-                    "Proxy consent identity and visible metadata must be complete and explicit.",
-                    affected_asset_ids=[asset_id],
-                    required={
-                        "requested_asset_id": "present",
-                        "proxy_asset_id": "present and distinct",
-                        "episode_context": episode_id,
-                        "proxy_metadata": "non-empty",
-                    },
-                    observed={"proxy_asset_id": consent.proxy_asset_id},
-                )
             proxy = series_by_asset.get(consent.proxy_asset_id)
             if proxy is None:
                 return unavailable(
@@ -272,36 +265,29 @@ def historical_replay(
                     required={"proxy_asset_id": consent.proxy_asset_id},
                     observed={"proxy_series_supplied": False},
                 )
-            if proxy.asset_id != consent.proxy_asset_id:
+            if not isinstance(proxy, AssetSeries):
                 return unavailable(
                     ReasonCode.INVALID_INPUT,
-                    "Supplied proxy series identity does not match the authorized proxy.",
+                    "Historical replay accepts only identity-bearing proxy AssetSeries objects.",
                     affected_asset_ids=[asset_id],
-                    required={"proxy_asset_id": consent.proxy_asset_id},
-                    observed={"proxy_series_asset_id": proxy.asset_id},
+                    required={"proxy_series_type": "AssetSeries"},
+                    observed={"malformed_proxy_series_object": True},
                 )
             source_series = proxy
-            resolved_bindings.append(
-                SeriesBinding(asset_id, source_series, proxy_asset_id=consent.proxy_asset_id)
+            proxy_binding = _SeriesBinding(
+                asset_id, source_series, proxy_consent=consent
             )
-            flags.add(QualityFlag.USES_PROXY)
-            proxy_metadata.append(
-                {
-                    "asset_id": asset_id,
-                    "proxy_asset_id": consent.proxy_asset_id,
-                    "proxy_name": consent.proxy_name,
-                    "source": consent.source,
-                    "return_basis": proxy.return_basis.value,
-                    "currency": proxy.currency,
-                    "mapping_rationale": consent.mapping_rationale,
-                    "affected_dates": [day.isoformat() for day in consent.affected_dates],
-                    "visible_limitation": consent.visible_limitation,
-                    "consent_scope": "SESSION_ONLY_PER_ASSET_EPISODE_MAPPING",
-                }
+            binding_error, _ = _validate_series_binding(
+                proxy_binding,
+                episode_id=episode_id,
+                affected_dates=(requested_start, requested_end),
             )
+            if binding_error is not None:
+                return binding_error
+            resolved_bindings.append(proxy_binding)
         else:
             assert source_series is not None
-            resolved_bindings.append(SeriesBinding(asset_id, source_series))
+            resolved_bindings.append(_SeriesBinding(asset_id, source_series))
         assert source_series is not None
         if not requires_proxy and source_series.currency != holding.native_currency:
             return unavailable(
@@ -320,9 +306,11 @@ def historical_replay(
                 observed={"return_basis": source_series.return_basis.value},
             )
 
-    aligned = align_series_bindings(
+    aligned = _align_series_bindings(
         resolved_bindings,
         portfolio.reporting_currency,
+        episode_id=episode_id,
+        affected_dates=(requested_start, requested_end),
         fx_series=fx_series,
         price_only_opt_in_asset_ids=price_only_opt_in_asset_ids,
     )
@@ -440,6 +428,6 @@ def historical_replay(
         "reporting_currency": portfolio.reporting_currency,
         "limitations": aligned["limitations"],
         "provenance": aligned["provenance"],
-        "proxy_metadata": proxy_metadata,
+        "proxy_metadata": aligned["proxy_metadata"],
         "quality_flags": ordered_quality_flags(flags),
     }, affected_asset_ids=normalized["asset_ids"])

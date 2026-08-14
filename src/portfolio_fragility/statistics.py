@@ -4,16 +4,18 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from datetime import date
 from typing import Any
 
 from .models import (
     AssetSeries,
+    CoverageMetadata,
     FxSeries,
+    ProxyConsent,
     QualityFlag,
     ReasonCode,
     ReturnBasis,
-    SeriesBinding,
     Status,
     ordered_quality_flags,
 )
@@ -26,6 +28,150 @@ from .validation import (
 )
 
 ZERO_VOLATILITY_THRESHOLD = 1e-15
+
+
+@dataclass(frozen=True, slots=True)
+class _SeriesBinding:
+    requested_asset_id: str
+    series: AssetSeries
+    proxy_consent: ProxyConsent | None = None
+
+
+def _valid_proxy_consent_shape(consent: object) -> bool:
+    if not isinstance(consent, ProxyConsent):
+        return False
+    required_text = (
+        consent.asset_id,
+        consent.episode_id,
+        consent.proxy_asset_id,
+        consent.proxy_name,
+        consent.source,
+        consent.provenance,
+        consent.mapping_rationale,
+        consent.visible_limitation,
+    )
+    return (
+        all(isinstance(value, str) and value.strip() for value in required_text)
+        and isinstance(consent.affected_dates, tuple)
+        and len(consent.affected_dates) == 2
+        and all(isinstance(day, date) for day in consent.affected_dates)
+        and consent.affected_dates[0] <= consent.affected_dates[1]
+        and isinstance(consent.return_basis, ReturnBasis)
+        and isinstance(consent.session_only, bool)
+    )
+
+
+def _validate_series_binding(
+    binding: object,
+    *,
+    episode_id: str | None = None,
+    affected_dates: tuple[date, date] | None = None,
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    if not isinstance(binding, _SeriesBinding) or not isinstance(
+        binding.series, AssetSeries
+    ):
+        return unavailable(
+            ReasonCode.INVALID_INPUT,
+            "Series bindings must be created by the canonical identity boundary.",
+            required={"binding_validation": "canonical"},
+            observed={"malformed_binding": True},
+        ), None
+    requested_asset_id = binding.requested_asset_id
+    series = binding.series
+    if not isinstance(requested_asset_id, str) or not requested_asset_id:
+        return unavailable(
+            ReasonCode.INVALID_INPUT,
+            "Requested asset identifiers must be non-empty strings.",
+            required={"requested_asset_id": "non-empty string"},
+            observed={"invalid_requested_asset_id": True},
+        ), None
+    if not isinstance(series.asset_id, str) or not series.asset_id:
+        return unavailable(
+            ReasonCode.INVALID_INPUT,
+            "Supplied series identifiers must be non-empty strings.",
+            affected_asset_ids=[requested_asset_id],
+            required={"series_asset_id": "non-empty string"},
+            observed={"invalid_series_asset_id": True},
+        ), None
+    if not isinstance(series.coverage, CoverageMetadata) or not isinstance(
+        series.return_basis, ReturnBasis
+    ):
+        return unavailable(
+            ReasonCode.INVALID_INPUT,
+            "Supplied series must contain typed coverage and return-basis metadata.",
+            affected_asset_ids=[requested_asset_id],
+            required={
+                "coverage_type": "CoverageMetadata",
+                "return_basis_type": "ReturnBasis",
+            },
+            observed={"malformed_series_metadata": True},
+        ), None
+    consent = binding.proxy_consent
+    if consent is None:
+        if series.asset_id == requested_asset_id:
+            return None, None
+        return unavailable(
+            ReasonCode.INVALID_INPUT,
+            "Supplied series identity does not match the requested asset.",
+            affected_asset_ids=[requested_asset_id],
+            required={
+                "requested_asset_id": requested_asset_id,
+                "series_asset_id": requested_asset_id,
+            },
+            observed={"series_asset_id": series.asset_id, "proxy_consent": False},
+        ), None
+    valid_proxy = (
+        _valid_proxy_consent_shape(consent)
+        and episode_id is not None
+        and affected_dates is not None
+        and consent.asset_id == requested_asset_id
+        and consent.proxy_asset_id == series.asset_id
+        and consent.proxy_asset_id != requested_asset_id
+        and consent.episode_id == episode_id
+        and consent.affected_dates == affected_dates
+        and consent.session_only is True
+        and consent.source == series.coverage.source
+        and consent.provenance == series.coverage.provenance
+        and consent.return_basis == series.return_basis
+    )
+    if not valid_proxy:
+        return unavailable(
+            ReasonCode.INVALID_INPUT,
+            "Proxy identity, consent, context, provenance, and basis must match exactly.",
+            affected_asset_ids=[requested_asset_id],
+            required={
+                "requested_asset_id": requested_asset_id,
+                "proxy_asset_id": series.asset_id,
+                "episode_id": episode_id,
+                "affected_dates": [day.isoformat() for day in affected_dates]
+                if affected_dates is not None
+                else None,
+                "session_only": True,
+                "source": series.coverage.source,
+                "provenance": series.coverage.provenance,
+                "return_basis": series.return_basis.value,
+                "proxy_metadata": "non-empty",
+            },
+            observed={
+                "proxy_binding_match": False,
+                "consent_requested_asset_id": getattr(consent, "asset_id", None),
+                "consent_proxy_asset_id": getattr(consent, "proxy_asset_id", None),
+                "proxy_series_asset_id": series.asset_id,
+            },
+        ), None
+    return None, {
+        "asset_id": requested_asset_id,
+        "proxy_asset_id": consent.proxy_asset_id,
+        "proxy_name": consent.proxy_name,
+        "source": consent.source,
+        "provenance": consent.provenance,
+        "return_basis": consent.return_basis.value,
+        "currency": series.currency,
+        "mapping_rationale": consent.mapping_rationale,
+        "affected_dates": [day.isoformat() for day in consent.affected_dates],
+        "visible_limitation": consent.visible_limitation,
+        "consent_scope": "SESSION_ONLY_PER_ASSET_EPISODE_MAPPING",
+    }
 
 
 def _canonical_observations(
@@ -85,18 +231,27 @@ def align_asset_series(
     fx_series: Sequence[FxSeries] = (),
     price_only_opt_in_asset_ids: Sequence[str] = (),
 ) -> dict[str, Any]:
-    return align_series_bindings(
-        [SeriesBinding(item.asset_id, item) for item in series],
+    if any(not isinstance(item, AssetSeries) for item in series):
+        return unavailable(
+            ReasonCode.INVALID_INPUT,
+            "Alignment accepts only identity-bearing AssetSeries objects.",
+            required={"series_type": "AssetSeries"},
+            observed={"malformed_series_object": True},
+        )
+    return _align_series_bindings(
+        [_SeriesBinding(item.asset_id, item) for item in series],
         reporting_currency,
         fx_series=fx_series,
         price_only_opt_in_asset_ids=price_only_opt_in_asset_ids,
     )
 
 
-def align_series_bindings(
-    bindings: Sequence[SeriesBinding],
+def _align_series_bindings(
+    bindings: Sequence[_SeriesBinding],
     reporting_currency: str,
     *,
+    episode_id: str | None = None,
+    affected_dates: tuple[date, date] | None = None,
     fx_series: Sequence[FxSeries] = (),
     price_only_opt_in_asset_ids: Sequence[str] = (),
 ) -> dict[str, Any]:
@@ -115,6 +270,16 @@ def align_series_bindings(
             observed={"asset_series_count": 0},
         )
 
+    if any(
+        not isinstance(item, _SeriesBinding) or not isinstance(item.series, AssetSeries)
+        for item in bindings
+    ):
+        return unavailable(
+            ReasonCode.INVALID_INPUT,
+            "Series bindings must be created by the canonical identity boundary.",
+            required={"binding_validation": "canonical"},
+            observed={"malformed_binding": True},
+        )
     requested_asset_ids = [item.requested_asset_id for item in bindings]
     if any(
         not isinstance(requested_asset_id, str) or not requested_asset_id
@@ -136,29 +301,39 @@ def align_series_bindings(
             required={"asset_id": "unique"},
             observed={"asset_ids": asset_ids},
         )
+    series_asset_ids = [item.series.asset_id for item in ordered]
+    if any(
+        not isinstance(series_asset_id, str) or not series_asset_id
+        for series_asset_id in series_asset_ids
+    ):
+        return unavailable(
+            ReasonCode.INVALID_INPUT,
+            "Supplied series identifiers must be non-empty strings.",
+            affected_asset_ids=asset_ids,
+            required={"series_asset_id": "non-empty string"},
+            observed={"invalid_series_asset_id": True},
+        )
+    if len(set(series_asset_ids)) != len(series_asset_ids):
+        return unavailable(
+            ReasonCode.INVALID_INPUT,
+            "One supplied series identity cannot represent multiple requested assets.",
+            affected_asset_ids=asset_ids,
+            required={"series_asset_id": "unique per requested asset"},
+            observed={"duplicate_series_asset_ids": True},
+        )
+    proxy_metadata: list[dict[str, Any]] = []
+    binding_flags: set[QualityFlag] = set()
     for binding in ordered:
-        requested_asset_id = binding.requested_asset_id
-        supplied_asset_id = binding.series.asset_id
-        expected_series_asset_id = binding.proxy_asset_id or requested_asset_id
-        if not requested_asset_id or supplied_asset_id != expected_series_asset_id:
-            return unavailable(
-                ReasonCode.INVALID_INPUT,
-                "Supplied series identity does not match its explicit asset binding.",
-                affected_asset_ids=[requested_asset_id or str(requested_asset_id)],
-                required={
-                    "requested_asset_id": requested_asset_id,
-                    "series_asset_id": expected_series_asset_id,
-                },
-                observed={"series_asset_id": supplied_asset_id},
-            )
-        if binding.proxy_asset_id is not None and binding.proxy_asset_id == requested_asset_id:
-            return unavailable(
-                ReasonCode.INVALID_INPUT,
-                "Requested and proxy asset identities must remain distinct.",
-                affected_asset_ids=[requested_asset_id],
-                required={"proxy_asset_id_distinct": True},
-                observed={"proxy_asset_id": binding.proxy_asset_id},
-            )
+        binding_error, metadata = _validate_series_binding(
+            binding,
+            episode_id=episode_id,
+            affected_dates=affected_dates,
+        )
+        if binding_error is not None:
+            return binding_error
+        if metadata is not None:
+            proxy_metadata.append(metadata)
+            binding_flags.add(QualityFlag.USES_PROXY)
     invalid_currency_assets = [
         item.requested_asset_id
         for item in ordered
@@ -304,7 +479,7 @@ def align_series_bindings(
             observed={"aligned_valuations": len(common_dates)},
         )
 
-    flags: set[QualityFlag] = set()
+    flags: set[QualityFlag] = set(binding_flags)
     if price_only:
         flags.add(QualityFlag.PRICE_RETURN_ONLY)
         if len(price_only) != len(ordered):
@@ -356,6 +531,7 @@ def align_series_bindings(
         "reporting_currency": reporting_currency,
         "limitations": limitations,
         "provenance": provenance,
+        "proxy_metadata": proxy_metadata,
         "quality_flags": ordered_quality_flags(flags),
     }, affected_asset_ids=asset_ids)
 

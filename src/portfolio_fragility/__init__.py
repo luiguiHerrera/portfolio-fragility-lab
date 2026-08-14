@@ -12,7 +12,6 @@ from .models import (
     ReasonCode,
     RecoveryStatus,
     ReturnBasis,
-    SeriesBinding,
     Status,
     UnavailableResult,
 )
@@ -29,7 +28,6 @@ __all__ = [
     "ReasonCode",
     "RecoveryStatus",
     "ReturnBasis",
-    "SeriesBinding",
     "Status",
     "UnavailableResult",
 ]
