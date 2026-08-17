@@ -1,5 +1,7 @@
 # Portfolio Fragility Lab
 
+[![CI](https://github.com/luiguiHerrera/portfolio-fragility-lab/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/luiguiHerrera/portfolio-fragility-lab/actions/workflows/ci.yml)
+
 Portfolio Fragility Lab (PFL) is a local-first Python tool for examining capital concentration, historical risk, observable co-movement clusters, drawdown, historical replay, and explicit hypothetical stress. It is educational analysis—not optimization, advice, or a forecast.
 
 PFL reads files you supply. It has no network code, live-data provider, broker connection, API keys, or hidden downloads. The Python package has no runtime dependencies and requires Python 3.11 or newer.
