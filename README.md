@@ -4,7 +4,9 @@
 
 Portfolio Fragility Lab (PFL) is a local-first Python tool for examining capital concentration, historical risk, observable co-movement clusters, drawdown, historical replay, and explicit hypothetical stress. It is educational analysis—not optimization, advice, or a forecast.
 
-PFL reads files you supply. It has no network code, live-data provider, broker connection, API keys, or hidden downloads. The Python package has no runtime dependencies and requires Python 3.11 or newer.
+PFL analysis reads files you supply and has no broker connection, API keys, or hidden downloads. The
+core Python package has no runtime dependencies and requires Python 3.11 or newer. An explicitly
+invoked, optional Yahoo connector can acquire history on the user's computer.
 
 ## Install
 
@@ -84,7 +86,52 @@ print(result.clusters["clusters"])
 print(result.to_json())
 ```
 
-Intentional root exports are `analyze`, `replay`, `stress`, `validate`, `AnalysisResult`, and `PortfolioInputError`.
+Intentional root exports include `analyze`, `replay`, `stress`, `validate`, `AnalysisResult`,
+`PortfolioInputError`, plus the optional acquisition contracts described below.
+
+## Optional local Yahoo acquisition
+
+Core PFL remains dependency-free and offline. A local user can opt into Yahoo history acquisition:
+
+```bash
+python -m pip install 'portfolio-fragility[yahoo]'
+pfl fetch AAPL SPY GLD --provider yahoo \
+  --start 2020-01-01 --end 2024-12-31 \
+  --output portfolio.pfl-data.json --format json
+```
+
+Python callers can use `fetch_history(...)`, `YahooSource`, `make_bundle(...)`, and
+`export_bundle(...)`. Fetching accepts exact symbols and date ranges; it never accepts or transmits
+portfolio weights.
+
+The `pfl-data/0.1.0` export preserves top-level `operation`/`status`, verified provider symbol,
+Yahoo exchange label, asset class,
+currency, exact yfinance request flags, actual coverage, both `Close` and `Adj Close` evidence,
+dividends, splits, timezone/date normalization, and a digest of the deterministic `data` payload.
+The separate `generated_at` field is nondeterministic. Existing files are never overwritten.
+
+Yahoo adjusted history is classified only as `ADJUSTED_PRICE`; raw `Close` is classified only as
+`PRICE_ONLY`. Neither is silently promoted to PFL `TOTAL_RETURN`, and both are exported as
+analytically ineligible under the frozen v0.1 methodology. A separately reviewed transformation is
+required before these values may feed `analyze` or `replay`.
+
+Identity fails closed unless Yahoo returns a matching symbol, exchange/market, asset class, and
+ISO-4217 currency. `VUAA` specifically requires an explicit listing such as `VUAA.L` or `VUAA.MI`.
+The canonical identifier is Yahoo-scoped and includes Yahoo's exchange label; it is not asserted to
+be a MIC or a cross-provider security-master identifier.
+
+This connector runs only on the user's computer. Yahoo and network intermediaries can observe the
+public IP, request timing, symbols, date range, interval/options, user agent, and transport/session
+metadata; they do not receive weights, reporting currency, portfolio values, PFL results, or output
+paths. yfinance can keep cookie/timezone caches on the local computer. Yahoo data rights and terms
+remain the user's responsibility; yfinance describes its Yahoo access as intended for personal,
+research, and educational use.
+
+Important qualification limitation: yfinance sorts and de-duplicates upstream rows before returning
+its DataFrame. PFL rejects duplicates and unsorted dates exposed by that returned frame, but cannot
+attest to Yahoo wire-raw ordering or duplicates. `keepna=True` is used so exposed incomplete rows fail
+closed instead of being dropped. Importing PFL never imports yfinance; it is loaded only when the
+Yahoo connector is invoked.
 
 ## Local file contract
 

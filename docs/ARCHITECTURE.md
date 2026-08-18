@@ -38,7 +38,12 @@ The engine owns formulas, status propagation, cluster membership/order, and firs
 
 ## Data and privacy boundaries
 
-Production market-data and FX integration is `NOT_AUTHORIZED_YET`. A future adapter needs a separately approved source/licensing, corporate-action, point-in-time, calendar, freshness, identifier, FX, error, and provenance contract before it can claim conformance.
+Centralized or public-server market-data and FX integration is `NOT_AUTHORIZED_YET`. The optional
+Yahoo connector is a local-user acquisition adapter, not part of the quantitative engine and not a
+conforming analytical data source. It emits the separate `pfl-data/0.1.0` audit envelope and leaves
+its Yahoo `ADJUSTED_PRICE` or `PRICE_ONLY` values analytically unavailable. A future analytical
+adapter still needs separately approved source/licensing, corporate-action, point-in-time, calendar,
+freshness, identifier, FX, error, and provenance semantics before it can claim conformance.
 
 No adapter may silently splice vendors, indices, predecessor instruments, or share classes. Required FX converts source values into the explicit reporting currency before returns are calculated. Missing FX produces `UNAVAILABLE/FX_UNAVAILABLE`.
 
@@ -56,4 +61,6 @@ The canonical contract is [../fixtures/contracts/pfl-conformance-fixture-contrac
 
 The importable package under `src/portfolio_fragility` implements deterministic validation, alignment, concentration, sample statistics, portfolio risk, observable-behaviour clustering, static-share paths, drawdown, supplied-series historical replay, hypothetical stress machinery, counterfactuals, canonical conformance execution, strict local loaders, the public orchestration API, and the `pfl` CLI.
 
-There is no GUI, web server, persistence layer, network code, or production data adapter. The existing website remains a separate conformance consumer.
+There is no GUI, web server, remote PFL persistence layer, centralized data service, public proxy, or
+production analytical data adapter. Network code exists only behind the explicitly invoked optional
+local Yahoo connector. The existing website remains a separate conformance consumer.

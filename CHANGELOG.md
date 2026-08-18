@@ -6,6 +6,9 @@ All notable project changes are documented here.
 
 ### Added
 
+- Added an optional, local-only yfinance Yahoo acquisition connector and `pfl fetch` command.
+- Added a closed `pfl-data/0.1.0` audit/export contract with explicit identity, currency, basis,
+  coverage, corporate-action evidence, request provenance, and analytical ineligibility.
 - Added the local-first `analyze`, `replay`, `stress`, and `validate` Python API.
 - Added strict CSV/JSON portfolio, history, FX, and shock inputs with a zero-dependency `pfl` CLI.
 - Added immutable `pfl-result/0.1.0` results and strict deterministic JSON output.
@@ -23,4 +26,5 @@ All notable project changes are documented here.
 
 ### Not included
 
-- Live market-data/FX providers, website changes, broker connections, network behavior, and production default hypothetical magnitudes remain outside v0.1.
+- Centralized/public-server market data, analytical Yahoo-basis authorization, website changes,
+  broker connections, and production default hypothetical magnitudes remain outside v0.1.
