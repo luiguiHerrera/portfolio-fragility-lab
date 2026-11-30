@@ -107,3 +107,8 @@ class ObservedMetricsTest(unittest.TestCase):
         short = observed_history(["ASSET", "CASH"], [.6, .4], dates[:5], values[:5], declarations)
         self.assertEqual(short["covariance"]["reason_code"], "INSUFFICIENT_OBSERVATIONS")
         self.assertEqual(short["recovery"]["status"], "OK")
+        irregular = observed_history(["ASSET", "CASH"], [.6, .4], dates, values,
+                                     [{"frequency": "DAILY", "calendar": "WEEKDAYS"},
+                                      {"frequency": "WEEKLY", "calendar": "WEEKDAYS"}])
+        self.assertEqual(irregular["covariance"]["observed"]["frequency_issue"], "UNQUALIFIED_CALENDAR")
+        self.assertEqual(irregular["recovery"]["status"], "OK")
